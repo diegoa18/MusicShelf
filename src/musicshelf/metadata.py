@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import APIC, ID3, TALB, TDRC, TIT2, TPE1, TRCK
+from mutagen.id3 import APIC, ID3, TALB, TDRC, TIT2, TPE1, TRCK, USLT
 from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
@@ -77,6 +77,10 @@ def _get_date_value(song: Song) -> str | None:
     return None
 
 
+def _get_lyrics_value(song: Song) -> str | None:
+    return song.synced_lyrics or song.lyrics
+
+
 def _write_vorbis_tags(audio: OggVorbis | OggOpus, song: Song) -> None:
     audio.clear()
     audio["title"] = [song.title]
@@ -87,6 +91,9 @@ def _write_vorbis_tags(audio: OggVorbis | OggOpus, song: Song) -> None:
         audio["date"] = [date_val]
     if song.track:
         audio["tracknumber"] = [str(song.track)]
+    lyrics_val = _get_lyrics_value(song)
+    if lyrics_val:
+        audio["LYRICS"] = [lyrics_val]
 
 
 def _write_flac(song: Song, path: Path, cover: tuple[bytes, str] | None) -> None:
@@ -100,6 +107,9 @@ def _write_flac(song: Song, path: Path, cover: tuple[bytes, str] | None) -> None
         audio["date"] = date_val
     if song.track:
         audio["tracknumber"] = str(song.track)
+    lyrics_val = _get_lyrics_value(song)
+    if lyrics_val:
+        audio["LYRICS"] = lyrics_val
     if cover:
         data, mime = cover
         pic = Picture()
@@ -121,6 +131,9 @@ def _write_mp3(song: Song, path: Path, cover: tuple[bytes, str] | None) -> None:
         audio.add(TDRC(encoding=3, text=[date_val]))
     if song.track:
         audio.add(TRCK(encoding=3, text=[str(song.track)]))
+    lyrics_val = _get_lyrics_value(song)
+    if lyrics_val:
+        audio.add(USLT(encoding=3, lang="eng", desc="", text=lyrics_val))
     if cover:
         data, mime = cover
         audio.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
@@ -157,6 +170,9 @@ def _write_m4a(song: Song, path: Path, cover: tuple[bytes, str] | None) -> None:
         audio["\xa9day"] = [date_val]
     if song.track:
         audio["trkn"] = [(song.track, 0)]
+    lyrics_val = _get_lyrics_value(song)
+    if lyrics_val:
+        audio["\xa9lyr"] = [lyrics_val]
     if cover:
         data, mime = cover
         fmt = MP4Cover.FORMAT_JPEG if "jpeg" in mime else MP4Cover.FORMAT_PNG

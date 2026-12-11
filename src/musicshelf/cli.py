@@ -14,6 +14,7 @@ from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
 from musicshelf.auditor import run_audit
 from musicshelf.converter import AudioFormat, convert
 from musicshelf.exceptions import MusicShelfError
+from musicshelf.lyrics import fetch_lyrics, write_lrc_file
 from musicshelf.metadata import write_metadata
 from musicshelf.models import Song
 from musicshelf.organizer import get_target_path, organize
@@ -71,6 +72,14 @@ def _print_summary(downloaded: int, processed: int, skipped: int) -> None:
     )
 
 
+def _enrich_lyrics(song: Song, enabled: bool) -> None:
+    if not enabled:
+        return
+    synced, plain = fetch_lyrics(song)
+    song.synced_lyrics = synced
+    song.lyrics = plain
+
+
 def _download_batch(
     provider: MusicProvider, songs: list[Song], work_dir: Path
 ) -> list[Song]:
@@ -120,6 +129,7 @@ def _process_song(
     directory: Path,
     temp_dir: Path | None = None,
     overwrite: bool = False,
+    lyrics: bool = True,
 ) -> None:
     with console.status(
         f"[bold cyan]Fetching metadata from {provider.name}...[/bold cyan]"
@@ -167,11 +177,15 @@ def _process_song(
                 print(f"[green]Converted:[/green] {song.final_path}")
 
             if song.final_path:
+                _enrich_lyrics(song, lyrics)
                 write_metadata(song)
                 print(f"[green]Metadata written:[/green] {song.final_path}")
 
             if song.final_path:
                 target = organize(song, directory)
+                if lyrics and song.synced_lyrics:
+                    lrc_path = write_lrc_file(target, song.synced_lyrics)
+                    print(f"[green]Lyrics saved:[/green] {lrc_path}")
                 processed = 1
                 print(f"[green]Organized:[/green] {target}")
     finally:
@@ -185,6 +199,7 @@ def _process_album(
     directory: Path,
     temp_dir: Path | None = None,
     overwrite: bool = False,
+    lyrics: bool = True,
 ) -> None:
     with console.status(
         f"[bold cyan]Fetching album metadata from {provider.name}...[/bold cyan]"
@@ -231,10 +246,13 @@ def _process_album(
                         song.final_path = convert(song.download_path, fmt, work_dir)
 
                 if song.final_path:
+                    _enrich_lyrics(song, lyrics)
                     write_metadata(song)
 
                 if song.final_path:
                     target = organize(song, directory)
+                    if lyrics and song.synced_lyrics:
+                        write_lrc_file(target, song.synced_lyrics)
                     processed += 1
                     print(f"  [green]→ {target}[/green]")
             except Exception as e:
@@ -251,6 +269,7 @@ def _process_playlist(
     directory: Path,
     temp_dir: Path | None = None,
     overwrite: bool = False,
+    lyrics: bool = True,
 ) -> None:
     with console.status(
         f"[bold cyan]Fetching playlist metadata from {provider.name}...[/bold cyan]"
@@ -300,10 +319,13 @@ def _process_playlist(
                         song.final_path = convert(song.download_path, fmt, work_dir)
 
                 if song.final_path:
+                    _enrich_lyrics(song, lyrics)
                     write_metadata(song)
 
                 if song.final_path:
                     target = organize(song, directory)
+                    if lyrics and song.synced_lyrics:
+                        write_lrc_file(target, song.synced_lyrics)
                     processed += 1
                     print(f"  [green]→ {target}[/green]")
             except MusicShelfError as e:
@@ -405,6 +427,13 @@ def main(
         bool,
         typer.Option("--overwrite", help="Overwrite existing files in the library"),
     ] = False,
+    lyrics: Annotated[
+        bool,
+        typer.Option(
+            "--lyrics/--no-lyrics",
+            help="Fetch synced lyrics from LRCLIB, embed them, and save .lrc files",
+        ),
+    ] = True,
     audit: Annotated[
         bool,
         typer.Option(
@@ -431,17 +460,19 @@ def main(
             if dry_run:
                 _preview_album(provider, url, format, directory)
             else:
-                _process_album(provider, url, format, directory, None, overwrite)
+                _process_album(provider, url, format, directory, None, overwrite, lyrics)
         elif url_type == UrlType.PLAYLIST:
             if dry_run:
                 _preview_playlist(provider, url, format, directory)
             else:
-                _process_playlist(provider, url, format, directory, None, overwrite)
+                _process_playlist(
+                    provider, url, format, directory, None, overwrite, lyrics
+                )
         else:
             if dry_run:
                 _preview_song(provider, url, format, directory)
             else:
-                _process_song(provider, url, format, directory, None, overwrite)
+                _process_song(provider, url, format, directory, None, overwrite, lyrics)
 
     except MusicShelfError as e:
         print(f"[red]Error:[/red] {e}")

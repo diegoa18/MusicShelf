@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,3 +18,5 @@ class Song:
     source_url: str | None = None
     download_path: Path | None = None
     final_path: Path | None = None
+    lyrics: str | None = None
+    synced_lyrics: str | None = None

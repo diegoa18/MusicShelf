@@ -30,6 +30,7 @@ uv run musicshelf <URL> [OPTIONS]
 | `-d`, `--directory` | Output directory for organized library (default: current directory) |
 | `--dry-run` | Preview changes without downloading or modifying files |
 | `--overwrite` | Force overwrite of existing files (existing files are skipped by default) |
+| `--lyrics` / `--no-lyrics` | Fetch lyrics from LRCLIB, embed them in metadata, and save `.lrc` files (enabled by default) |
 | `--audit` | Audit the current library for misplaced, corrupted, or tagless files |
 
 Tracks whose final file already exists are skipped before downloading or
@@ -41,28 +42,29 @@ command ends with a summary of downloaded, processed and skipped tracks.
 ```bash
 uv run musicshelf "https://music.youtube.com/watch?v=..." -f flac
 uv run musicshelf "https://open.spotify.com/playlist/..." -f flac
+uv run musicshelf "https://open.spotify.com/track/..." --no-lyrics
 uv run musicshelf --audit -d ~/Music
 ```
 
 ## Supported Providers & URLs
 
 - **YouTube Music**: 
-  - Songs: `music.youtube.com/watch?v=...`
-  - Albums: `music.youtube.com/playlist?list=OLAK5uy_...`
+  - Songs: `[music.youtube.com/watch?v=](https://music.youtube.com/watch?v=)...`
+  - Albums: `[music.youtube.com/playlist?list=OLAK5uy](https://music.youtube.com/playlist?list=OLAK5uy)_...`
   *(User playlists and channels are not supported)*.
 
 - **SoundCloud**:
-  - Tracks: `soundcloud.com/artist/track`
-  - Sets/Albums: `soundcloud.com/artist/sets/...`
+  - Tracks: `[soundcloud.com/artist/track](https://soundcloud.com/artist/track)`
+  - Sets/Albums: `[soundcloud.com/artist/sets/](https://soundcloud.com/artist/sets/)...`
 
 - **Bandcamp**:
-  - Tracks: `artist.bandcamp.com/track/...`
-  - Albums: `artist.bandcamp.com/album/...`
+  - Tracks: `[artist.bandcamp.com/track/](https://artist.bandcamp.com/track/)...`
+  - Albums: `[artist.bandcamp.com/album/](https://artist.bandcamp.com/album/)...`
 
 - **Spotify (Hybrid)**:
-  - Tracks: `open.spotify.com/track/...`
-  - Albums: `open.spotify.com/album/...`
-  - Playlists: `open.spotify.com/playlist/...`
+  - Tracks: `[open.spotify.com/track/](https://open.spotify.com/track/)...`
+  - Albums: `[open.spotify.com/album/](https://open.spotify.com/album/)...`
+  - Playlists: `[open.spotify.com/playlist/](https://open.spotify.com/playlist/)...`
 
 Playlist tracks are always organized by their own `artist/album` metadata, never
 inside a folder named after the playlist. Spotify's public embed and Web Player
@@ -79,3 +81,8 @@ to four workers orchestrated by the provider base class. Each worker owns its
 own yt-dlp instance; a track that fails to resolve or download is skipped
 without stopping the rest of the batch. The CLI shows live progress as each
 worker completes.
+
+Lyrics are fetched on a best-effort basis from LRCLIB for all providers. When
+available, they are embedded into the audio metadata (`LYRICS`, `USLT`, or
+`©lyr`), and synchronized lyrics are also written as a sidecar `.lrc` file next
+to the organized track.
