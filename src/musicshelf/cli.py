@@ -8,8 +8,10 @@ import typer
 from rich import print
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
+from rich.table import Table
 
-from musicshelf.auditor import run_audit
+from musicshelf.auditor import audit_library
+from musicshelf.config import load_config
 from musicshelf.converter import AudioFormat, convert
 from musicshelf.exceptions import MusicShelfError
 from musicshelf.lyrics import fetch_lyrics
@@ -35,6 +37,38 @@ def _on_skip(song: Song, target: Path) -> None:
         f"  [yellow]↷ Skipping (already exists in the library):[/yellow] {target}",
         soft_wrap=True,
     )
+
+
+def _render_audit(directory: Path) -> None:
+    try:
+        report = audit_library(directory)
+    except MusicShelfError as e:
+        console.print(f"[bold red]✖ Error:[/bold red] {e}")
+        return
+
+    console.print(
+        f"[bold cyan]🔎 Auditing library at:[/bold cyan] {report.directory}\n"
+    )
+
+    if not report.issues:
+        console.print(
+            f"[bold green]✔ Your library is spotless![/bold green] "
+            f"({report.total_files} files checked)"
+        )
+        return
+
+    console.print(
+        f"[bold red]⚠ Found {len(report.issues)} anomalies in "
+        f"{report.total_files} files:[/bold red]"
+    )
+    table = Table(show_header=True, header_style="bold magenta")
+    table.add_column("File", style="dim")
+    table.add_column("Issue", style="red")
+
+    for issue in report.issues:
+        table.add_row(str(issue.path), issue.reason)
+
+    console.print(table)
 
 
 def _process_song(
@@ -350,15 +384,15 @@ def main(
         typer.Argument(help="Track, album, or playlist URL from a supported provider"),
     ] = None,
     format: Annotated[
-        AudioFormat,
+        AudioFormat | None,
         typer.Option("-f", "--format", help="Output audio format"),
-    ] = AudioFormat.M4A,
+    ] = None,
     directory: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "-d", "--directory", help="Output directory for organized library"
         ),
-    ] = Path("."),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -367,16 +401,19 @@ def main(
         ),
     ] = False,
     overwrite: Annotated[
-        bool,
-        typer.Option("--overwrite", help="Overwrite existing files in the library"),
-    ] = False,
+        bool | None,
+        typer.Option(
+            "--overwrite/--no-overwrite",
+            help="Overwrite existing files in the library",
+        ),
+    ] = None,
     lyrics: Annotated[
-        bool,
+        bool | None,
         typer.Option(
             "--lyrics/--no-lyrics",
             help="Fetch synced lyrics from LRCLIB, embed them, and save .lrc files",
         ),
-    ] = True,
+    ] = None,
     audit: Annotated[
         bool,
         typer.Option(
@@ -385,8 +422,19 @@ def main(
         ),
     ] = False,
 ) -> None:
+    try:
+        cfg = load_config()
+    except MusicShelfError as e:
+        print(f"[red]Error:[/red] {e}")
+        raise typer.Exit(1)
+
+    resolved_format = format if format is not None else cfg.format
+    resolved_dir = directory if directory is not None else cfg.directory
+    resolved_overwrite = overwrite if overwrite is not None else cfg.overwrite
+    resolved_lyrics = lyrics if lyrics is not None else cfg.lyrics
+
     if audit:
-        run_audit(directory)
+        _render_audit(resolved_dir)
         raise typer.Exit(0)
     if not url:
         print(
@@ -401,21 +449,43 @@ def main(
 
         if url_type == UrlType.ALBUM:
             if dry_run:
-                _preview_album(provider, url, format, directory)
+                _preview_album(provider, url, resolved_format, resolved_dir)
             else:
-                _process_album(provider, url, format, directory, None, overwrite, lyrics)
+                _process_album(
+                    provider,
+                    url,
+                    resolved_format,
+                    resolved_dir,
+                    None,
+                    resolved_overwrite,
+                    resolved_lyrics,
+                )
         elif url_type == UrlType.PLAYLIST:
             if dry_run:
-                _preview_playlist(provider, url, format, directory)
+                _preview_playlist(provider, url, resolved_format, resolved_dir)
             else:
                 _process_playlist(
-                    provider, url, format, directory, None, overwrite, lyrics
+                    provider,
+                    url,
+                    resolved_format,
+                    resolved_dir,
+                    None,
+                    resolved_overwrite,
+                    resolved_lyrics,
                 )
         else:
             if dry_run:
-                _preview_song(provider, url, format, directory)
+                _preview_song(provider, url, resolved_format, resolved_dir)
             else:
-                _process_song(provider, url, format, directory, None, overwrite, lyrics)
+                _process_song(
+                    provider,
+                    url,
+                    resolved_format,
+                    resolved_dir,
+                    None,
+                    resolved_overwrite,
+                    resolved_lyrics,
+                )
 
     except MusicShelfError as e:
         print(f"[red]Error:[/red] {e}")
