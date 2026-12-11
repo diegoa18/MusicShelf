@@ -1,125 +1,40 @@
 from __future__ import annotations
 
-import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
+import tempfile  # noqa: F401 - kept for test monkeypatch compatibility
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich import print
 from rich.console import Console
-from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
 
 from musicshelf.auditor import run_audit
 from musicshelf.converter import AudioFormat, convert
 from musicshelf.exceptions import MusicShelfError
-from musicshelf.lyrics import fetch_lyrics, write_lrc_file
+from musicshelf.lyrics import fetch_lyrics
 from musicshelf.metadata import write_metadata
 from musicshelf.models import Song
-from musicshelf.organizer import get_target_path, organize
+from musicshelf.organizer import get_target_path
+from musicshelf.pipeline import PipelineCallbacks, PipelineResult, process_songs
 from musicshelf.providers import MusicProvider, UrlType, get_provider
 
 console = Console()
 app = typer.Typer(add_completion=False)
 
 
-def _partition_songs(
-    songs: list[Song],
-    directory: Path,
-    fmt: AudioFormat,
-    overwrite: bool,
-) -> tuple[list[Song], int]:
-    """Split songs into pending downloads and already-present tracks.
-
-    Existing targets are reported immediately so the caller only has to
-    handle the pending batch. Keeping this in one place guarantees the
-    same skip semantics for songs, albums and playlists.
-    """
-    pending: list[Song] = []
-    skipped = 0
-
-    for song in songs:
-        target = get_target_path(song, directory, f".{fmt.value}")
-        if target.exists() and not overwrite:
-            console.print(
-                f"  [yellow]↷ Skipping (already exists in the library):[/yellow] "
-                f"{target}",
-                soft_wrap=True,
-            )
-            skipped += 1
-        else:
-            pending.append(song)
-
-    return pending, skipped
-
-
-@contextmanager
-def _temporary_workdir(temp_dir: Path | None) -> Iterator[Path]:
-    """Use the caller's work dir or create one only when it is needed."""
-    if temp_dir is not None:
-        yield temp_dir
-        return
-
-    with tempfile.TemporaryDirectory(prefix="musicshelf-") as created:
-        yield Path(created)
-
-
-def _print_summary(downloaded: int, processed: int, skipped: int) -> None:
+def _print_summary(result: PipelineResult) -> None:
     print(
-        f"\n[bold]Summary:[/bold] Downloaded: {downloaded} | "
-        f"Processed: {processed} | Skipped: {skipped}"
+        f"\n[bold]Summary:[/bold] Downloaded: {result.downloaded} | "
+        f"Processed: {result.processed} | Skipped: {result.skipped}"
     )
 
 
-def _enrich_lyrics(song: Song, enabled: bool) -> None:
-    if not enabled:
-        return
-    synced, plain = fetch_lyrics(song)
-    song.synced_lyrics = synced
-    song.lyrics = plain
-
-
-def _download_batch(
-    provider: MusicProvider, songs: list[Song], work_dir: Path
-) -> list[Song]:
-    """Download a pending batch and return the songs with usable files."""
-    with Progress(
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        transient=True,
-        console=console,
-    ) as progress:
-        task = progress.add_task(
-            f"[green]Downloading {len(songs)} track(s) from {provider.name}...",
-            total=len(songs),
-        )
-
-        def update_progress(song: Song) -> None:
-            progress.update(task, description=f"[green]Downloaded: {song.title}")
-            progress.advance(task)
-
-        try:
-            downloaded_songs = provider.download_tracks(
-                songs,
-                work_dir,
-                on_progress=update_progress,
-            )
-        except MusicShelfError as e:
-            downloaded_songs = songs
-            print(f"\n  [yellow]→ Warning: Download failed: {e}[/yellow]")
-        except Exception as e:  # noqa: BLE001 - provider failures are non-fatal
-            downloaded_songs = songs
-            print(f"\n  [yellow]→ Warning: Download failed: {e}[/yellow]")
-
-    downloaded: list[Song] = []
-    for song in downloaded_songs:
-        if song.download_path and song.download_path.exists():
-            downloaded.append(song)
-        else:
-            print(f"\n  [yellow]→ Warning: Download failed for '{song.title}'[/yellow]")
-    return downloaded
+def _on_skip(song: Song, target: Path) -> None:
+    console.print(
+        f"  [yellow]↷ Skipping (already exists in the library):[/yellow] {target}",
+        soft_wrap=True,
+    )
 
 
 def _process_song(
@@ -136,60 +51,164 @@ def _process_song(
     ):
         song = provider.inspect_song(url)
 
-    pending_songs, skipped = _partition_songs([song], directory, fmt, overwrite)
+    status_ctx: object | None = None
 
-    if not pending_songs:
+    def on_download_start(total: int, provider_name: str) -> None:
+        nonlocal status_ctx
+        ctx = console.status(
+            f"[bold cyan]Downloading audio from {provider_name}...[/bold cyan]"
+        )
+        ctx.__enter__()
+        status_ctx = ctx
+
+    def on_download_finish() -> None:
+        nonlocal status_ctx
+        if status_ctx is not None:
+            status_ctx.__exit__(None, None, None)  # type: ignore[union-attr]
+            status_ctx = None
+
+    def on_track_start(s: Song) -> None:
+        print(f"[bold]Title:[/bold] {s.title}")
+        print(f"[bold]Artist:[/bold] {s.artist}")
+        print(f"[bold]Album:[/bold] {s.album}")
+        print(f"[bold]Track:[/bold] {s.track}")
+        print(f"[bold]Year:[/bold] {s.year}")
+        print(f"[bold]Duration:[/bold] {s.duration}")
+
+    callbacks = PipelineCallbacks(
+        on_skip=_on_skip,
+        on_download_start=on_download_start,
+        on_download_finish=on_download_finish,
+        on_track_start=on_track_start,
+        on_track_converted=lambda s, p: print(f"[green]Converted:[/green] {p}"),
+        on_track_metadata=lambda s: print(
+            f"[green]Metadata written:[/green] {s.final_path}"
+        ),
+        on_track_lyrics=lambda s, p: print(f"[green]Lyrics saved:[/green] {p}"),
+        on_track_organized=lambda s, t: print(f"[green]Organized:[/green] {t}"),
+        on_track_error=lambda s, e: print(
+            f"[red]Failed to process {s.title}: {e}[/red]"
+        ),
+    )
+
+    result = process_songs(
+        provider,
+        [song],
+        fmt,
+        directory,
+        temp_dir=temp_dir,
+        overwrite=overwrite,
+        lyrics=lyrics,
+        callbacks=callbacks,
+        convert_fn=convert,
+        write_metadata_fn=write_metadata,
+        fetch_lyrics_fn=fetch_lyrics,
+    )
+
+    if result.skipped == 1 and result.downloaded == 0:
         print("[green]Track is already in the library.[/green]")
-        _print_summary(0, 0, skipped)
+    elif result.downloaded == 0:
+        print(
+            "[bold red]Error: No audio could be downloaded for this track.[/bold red]"
+        )
+
+    _print_summary(result)
+
+
+def _run_batch_cli(
+    provider: MusicProvider,
+    songs: list[Song],
+    fmt: AudioFormat,
+    directory: Path,
+    *,
+    kind: str,
+    temp_dir: Path | None = None,
+    overwrite: bool = False,
+    lyrics: bool = True,
+) -> None:
+    progress_ctx: Progress | None = None
+    task_id: TaskID | None = None
+    header_printed = False
+
+    def on_download_start(total: int, provider_name: str) -> None:
+        nonlocal progress_ctx, task_id
+        progress_ctx = Progress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TaskProgressColumn(),
+            transient=True,
+            console=console,
+        )
+        progress_ctx.__enter__()
+        task_id = progress_ctx.add_task(
+            f"[green]Downloading {total} track(s) from {provider_name}...",
+            total=total,
+        )
+
+    def on_download_progress(song: Song) -> None:
+        if progress_ctx is not None and task_id is not None:
+            progress_ctx.update(task_id, description=f"[green]Downloaded: {song.title}")
+            progress_ctx.advance(task_id)
+
+    def on_download_finish() -> None:
+        nonlocal progress_ctx, task_id
+        if progress_ctx is not None:
+            progress_ctx.__exit__(None, None, None)
+            progress_ctx = None
+            task_id = None
+
+    def on_track_start(song: Song) -> None:
+        nonlocal header_printed
+        if not header_printed:
+            print("\n[bold cyan]Processing and organizing tracks...[/bold cyan]")
+            header_printed = True
+        if kind == "playlist":
+            print(f"\n[bold]  → {song.artist} — {song.album}: {song.title}[/bold]")
+        else:
+            print(f"\n[bold]  → {song.title}[/bold]")
+
+    callbacks = PipelineCallbacks(
+        on_skip=_on_skip,
+        on_download_start=on_download_start,
+        on_download_progress=on_download_progress,
+        on_download_finish=on_download_finish,
+        on_download_warning=lambda msg: print(f"\n  [yellow]→ Warning: {msg}[/yellow]"),
+        on_track_start=on_track_start,
+        on_track_organized=lambda s, t: print(f"  [green]→ {t}[/green]"),
+        on_track_error=lambda s, e: print(
+            f"  [red]→ Failed to process {s.title}: {e}[/red]"
+        ),
+    )
+
+    result = process_songs(
+        provider,
+        songs,
+        fmt,
+        directory,
+        temp_dir=temp_dir,
+        overwrite=overwrite,
+        lyrics=lyrics,
+        callbacks=callbacks,
+        convert_fn=convert,
+        write_metadata_fn=write_metadata,
+        fetch_lyrics_fn=fetch_lyrics,
+    )
+
+    if result.skipped == len(songs) and result.downloaded == 0:
+        print("\n[green]All tracks are already in the library.[/green]")
+        _print_summary(result)
         return
 
-    song = pending_songs[0]
-    downloaded = 0
-    processed = 0
+    if result.downloaded == 0:
+        print(
+            f"\n[bold red]Error: No tracks could be downloaded from this "
+            f"{kind}.[/bold red]"
+        )
+        _print_summary(result)
+        return
 
-    try:
-        with _temporary_workdir(temp_dir) as work_dir:
-            with console.status(
-                f"[bold cyan]Downloading audio from {provider.name}...[/bold cyan]"
-            ):
-                provider.download_tracks([song], work_dir)
-
-            if not song.download_path or not song.download_path.exists():
-                print(
-                    "[bold red]Error: No audio could be downloaded for this "
-                    "track.[/bold red]"
-                )
-                return
-
-            downloaded = 1
-            print(f"[bold]Title:[/bold] {song.title}")
-            print(f"[bold]Artist:[/bold] {song.artist}")
-            print(f"[bold]Album:[/bold] {song.album}")
-            print(f"[bold]Track:[/bold] {song.track}")
-            print(f"[bold]Year:[/bold] {song.year}")
-            print(f"[bold]Duration:[/bold] {song.duration}")
-
-            if song.download_path:
-                with console.status(
-                    f"[bold cyan]Converting to {fmt.value}...[/bold cyan]"
-                ):
-                    song.final_path = convert(song.download_path, fmt, work_dir)
-                print(f"[green]Converted:[/green] {song.final_path}")
-
-            if song.final_path:
-                _enrich_lyrics(song, lyrics)
-                write_metadata(song)
-                print(f"[green]Metadata written:[/green] {song.final_path}")
-
-            if song.final_path:
-                target = organize(song, directory)
-                if lyrics and song.synced_lyrics:
-                    lrc_path = write_lrc_file(target, song.synced_lyrics)
-                    print(f"[green]Lyrics saved:[/green] {lrc_path}")
-                processed = 1
-                print(f"[green]Organized:[/green] {target}")
-    finally:
-        _print_summary(downloaded, processed, skipped)
+    _print_summary(result)
+    print(f"\n[bold green]✔ {kind.capitalize()} processing complete![/bold green]")
 
 
 def _process_album(
@@ -206,60 +225,21 @@ def _process_album(
     ):
         songs = provider.inspect_album(url)
 
-    album_name = songs[0].album
-    artist_name = songs[0].artist
-    album_year = songs[0].year
-
-    print(f"[bold]Album:[/bold] {album_name}")
-    print(f"[bold]Artist:[/bold] {artist_name}")
-    print(f"[bold]Year:[/bold] {album_year}")
+    print(f"[bold]Album:[/bold] {songs[0].album}")
+    print(f"[bold]Artist:[/bold] {songs[0].artist}")
+    print(f"[bold]Year:[/bold] {songs[0].year}")
     print(f"[bold]Tracks found:[/bold] {len(songs)}")
 
-    pending_songs, skipped = _partition_songs(songs, directory, fmt, overwrite)
-
-    if not pending_songs:
-        print("\n[green]All tracks are already in the library.[/green]")
-        _print_summary(0, 0, skipped)
-        return
-
-    processed = 0
-
-    with _temporary_workdir(temp_dir) as work_dir:
-        downloaded_songs = _download_batch(provider, pending_songs, work_dir)
-
-        if not downloaded_songs:
-            print(
-                "\n[bold red]Error: No tracks could be downloaded from this "
-                "album.[/bold red]"
-            )
-            _print_summary(0, processed, skipped)
-            return
-
-        print("\n[bold cyan]Processing and organizing tracks...[/bold cyan]")
-        for song in downloaded_songs:
-            print(f"\n[bold]  → {song.title}[/bold]")
-            try:
-                if song.download_path:
-                    with console.status(
-                        f"[bold cyan]Converting to {fmt.value}...[/bold cyan]"
-                    ):
-                        song.final_path = convert(song.download_path, fmt, work_dir)
-
-                if song.final_path:
-                    _enrich_lyrics(song, lyrics)
-                    write_metadata(song)
-
-                if song.final_path:
-                    target = organize(song, directory)
-                    if lyrics and song.synced_lyrics:
-                        write_lrc_file(target, song.synced_lyrics)
-                    processed += 1
-                    print(f"  [green]→ {target}[/green]")
-            except Exception as e:
-                print(f"  [red]→ Failed to process {song.title}: {e}[/red]")
-
-    _print_summary(len(downloaded_songs), processed, skipped)
-    print("\n[bold green]✔ Album processing complete![/bold green]")
+    _run_batch_cli(
+        provider,
+        songs,
+        fmt,
+        directory,
+        kind="album",
+        temp_dir=temp_dir,
+        overwrite=overwrite,
+        lyrics=lyrics,
+    )
 
 
 def _process_playlist(
@@ -288,53 +268,16 @@ def _process_playlist(
     print(f"[bold]Artists:[/bold] {len(artists)}")
     print(f"[bold]Albums:[/bold] {len(albums)}")
 
-    pending_songs, skipped = _partition_songs(songs, directory, fmt, overwrite)
-
-    if not pending_songs:
-        print("\n[green]All tracks are already in the library.[/green]")
-        _print_summary(0, 0, skipped)
-        return
-
-    processed = 0
-
-    with _temporary_workdir(temp_dir) as work_dir:
-        downloaded_songs = _download_batch(provider, pending_songs, work_dir)
-
-        if not downloaded_songs:
-            print(
-                "\n[bold red]Error: No tracks could be downloaded from this "
-                "playlist.[/bold red]"
-            )
-            _print_summary(0, processed, skipped)
-            return
-
-        print("\n[bold cyan]Processing and organizing tracks...[/bold cyan]")
-        for song in downloaded_songs:
-            print(f"\n[bold]  → {song.artist} — {song.album}: {song.title}[/bold]")
-            try:
-                if song.download_path:
-                    with console.status(
-                        f"[bold cyan]Converting to {fmt.value}...[/bold cyan]"
-                    ):
-                        song.final_path = convert(song.download_path, fmt, work_dir)
-
-                if song.final_path:
-                    _enrich_lyrics(song, lyrics)
-                    write_metadata(song)
-
-                if song.final_path:
-                    target = organize(song, directory)
-                    if lyrics and song.synced_lyrics:
-                        write_lrc_file(target, song.synced_lyrics)
-                    processed += 1
-                    print(f"  [green]→ {target}[/green]")
-            except MusicShelfError as e:
-                print(f"  [red]→ Failed to process {song.title}: {e}[/red]")
-            except Exception as e:
-                print(f"  [red]→ Failed to process {song.title}: {e}[/red]")
-
-    _print_summary(len(downloaded_songs), processed, skipped)
-    print("\n[bold green]✔ Playlist processing complete![/bold green]")
+    _run_batch_cli(
+        provider,
+        songs,
+        fmt,
+        directory,
+        kind="playlist",
+        temp_dir=temp_dir,
+        overwrite=overwrite,
+        lyrics=lyrics,
+    )
 
 
 def _preview_song(
