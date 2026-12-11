@@ -9,6 +9,7 @@ from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from musicshelf.config import MusicShelfConfig, load_config, save_config
 from musicshelf.exceptions import MusicShelfError
 from musicshelf.gui.lrc import LyricLine, active_line_index, load_lrc_file
+from musicshelf.gui.theme import GlassPalette, build_palette_from_track
 from musicshelf.library import LibraryIndex, LibraryTrack
 from musicshelf.pipeline import PipelineCallbacks, process_songs
 from musicshelf.providers import UrlType, get_provider
@@ -93,6 +94,7 @@ class MusicShelfBridge(QObject):
     lyricsChanged = Signal()
     downloadStateChanged = Signal()
     configChanged = Signal()
+    themeChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -101,6 +103,7 @@ class MusicShelfBridge(QObject):
         self._tracks: list[LibraryTrack] = []
         self._current_index = -1
         self._search_query = ""
+        self._palette = GlassPalette()
 
         self._lyric_lines: list[LyricLine] = []
         self._active_lyric_index = -1
@@ -122,6 +125,22 @@ class MusicShelfBridge(QObject):
         self._player.mediaStatusChanged.connect(self._on_media_status_changed)
 
         self.refreshLibrary()
+
+    # --- Theme ---
+
+    @Property("QVariantMap", notify=themeChanged)
+    def palette(self) -> dict[str, str]:
+        return {
+            "windowBg": self._palette.window_bg,
+            "surface": self._palette.surface,
+            "card": self._palette.card,
+            "border": self._palette.border,
+            "accent": self._palette.accent,
+            "accentSoft": self._palette.accent_soft,
+            "accentText": self._palette.accent_text,
+            "textPrimary": self._palette.text_primary,
+            "textMuted": self._palette.text_muted,
+        }
 
     # --- Library ---
 
@@ -224,6 +243,9 @@ class MusicShelfBridge(QObject):
         self._lyric_lines = load_lrc_file(track.lrc_path)
         self._active_lyric_index = -1
         self.lyricsChanged.emit()
+
+        self._palette = build_palette_from_track(track.path)
+        self.themeChanged.emit()
 
         self._player.setSource(QUrl.fromLocalFile(str(track.path)))
         self._player.play()
