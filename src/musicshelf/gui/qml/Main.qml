@@ -173,6 +173,53 @@ ApplicationWindow {
         onAccepted: bridge.setLibraryDirectory(selectedFolder)
     }
 
+    property real lastVolume: 0.85
+
+    // Keyboard & Media Controls
+    Shortcut {
+        sequence: "Space"
+        context: Qt.ApplicationShortcut
+        enabled: !urlInput.activeFocus && !searchInput.activeFocus
+        onActivated: bridge.togglePlayPause()
+    }
+    Shortcut {
+        sequence: "Media Toggle Play Pause"
+        context: Qt.ApplicationShortcut
+        onActivated: bridge.togglePlayPause()
+    }
+    Shortcut {
+        sequence: "Media Play"
+        context: Qt.ApplicationShortcut
+        onActivated: bridge.togglePlayPause()
+    }
+    Shortcut {
+        sequence: "Media Pause"
+        context: Qt.ApplicationShortcut
+        onActivated: bridge.togglePlayPause()
+    }
+    Shortcut {
+        sequence: "Media Next"
+        context: Qt.ApplicationShortcut
+        onActivated: bridge.nextTrack()
+    }
+    Shortcut {
+        sequence: "Media Previous"
+        context: Qt.ApplicationShortcut
+        onActivated: bridge.previousTrack()
+    }
+    Shortcut {
+        sequence: "Ctrl+Right"
+        context: Qt.ApplicationShortcut
+        enabled: !urlInput.activeFocus && !searchInput.activeFocus
+        onActivated: bridge.nextTrack()
+    }
+    Shortcut {
+        sequence: "Ctrl+Left"
+        context: Qt.ApplicationShortcut
+        enabled: !urlInput.activeFocus && !searchInput.activeFocus
+        onActivated: bridge.previousTrack()
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 16
@@ -422,12 +469,39 @@ ApplicationWindow {
                                 ? "Albums (" + bridge.albums.length + ")"
                                 : (bridge.viewMode === "artist"
                                     ? bridge.selectedArtist
-                                    : bridge.selectedAlbum)
+                                    : (bridge.viewMode === "queue"
+                                        ? "Up Next (" + bridge.queueTracks.length + ")"
+                                        : bridge.selectedAlbum))
                             color: root.pal.textPrimary
                             font.weight: Font.DemiBold
                             font.pixelSize: 15
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                        }
+
+                        Button {
+                            id: shuffleAllBtn
+                            visible: bridge.viewMode === "albums" && bridge.totalTracks > 0
+                            text: "󰒟 Shuffle"
+                            onClicked: bridge.shuffleLibrary()
+                            background: Rectangle {
+                                radius: 7
+                                color: shuffleAllBtn.hovered ? root.pal.accent : root.pal.accentSoft
+                                border.color: root.pal.accentBorder
+                                border.width: 1
+                                implicitHeight: 28
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: shuffleAllBtn.hovered ? root.pal.accentText : root.pal.textPrimary
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                leftPadding: 10
+                                rightPadding: 10
+                                verticalAlignment: Text.AlignVCenter
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
                         }
 
                         Button {
@@ -527,7 +601,7 @@ ApplicationWindow {
                         id: albumGrid
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        visible: bridge.totalTracks > 0 && bridge.viewMode !== "album"
+                        visible: bridge.totalTracks > 0 && (bridge.viewMode === "albums" || bridge.viewMode === "artist")
                         clip: true
                         cellWidth: Math.max(168, Math.floor(width / Math.max(1, Math.floor(width / 188))))
                         cellHeight: cellWidth + 46
@@ -827,6 +901,117 @@ ApplicationWindow {
                             }
                         }
                     }
+                    // Queue / Up Next View (replaces main library pane)
+                    ListView {
+                        id: queueListView
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: bridge.viewMode === "queue"
+                        clip: true
+                        spacing: 4
+                        model: bridge.queueTracks
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Queue is empty. Play an album or shuffle your library."
+                            color: root.pal.textDim
+                            font.pixelSize: 12
+                            visible: bridge.queueTracks.length === 0
+                        }
+
+                        delegate: Rectangle {
+                            readonly property bool isCurrent: Boolean(modelData.isCurrent)
+                            readonly property bool isPlayingThis: isCurrent && bridge.isPlaying
+                            width: queueListView.width
+                            height: 52
+                            radius: 8
+                            color: isCurrent
+                                ? root.pal.accentSoft
+                                : (qMouse.containsMouse ? root.pal.controlHover : "transparent")
+                            border.color: isCurrent
+                                ? root.pal.accentBorder
+                                : (qMouse.containsMouse ? root.pal.hairline : "transparent")
+                            border.width: 1
+
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            MouseArea {
+                                id: qMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: bridge.playQueueIndex(modelData.queueIndex)
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 12
+                                spacing: 10
+
+                                Item {
+                                    Layout.preferredWidth: 36
+                                    Layout.preferredHeight: 36
+
+                                    RoundedCover {
+                                        anchors.fill: parent
+                                        source: modelData.coverUrl
+                                        radius: 6
+                                        iconSize: 14
+                                    }
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: 6
+                                        color: "#9910131A"
+                                        visible: qMouse.containsMouse || isCurrent
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: isPlayingThis ? "󰏤" : "󰐊"
+                                            color: isCurrent ? root.pal.accent : root.pal.textPrimary
+                                            font.pixelSize: 14
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    MarqueeText {
+                                        text: modelData.title
+                                        color: isCurrent ? root.pal.accent : root.pal.textPrimary
+                                        fontWeight: isCurrent ? Font.DemiBold : Font.Normal
+                                        fontPixelSize: 13
+                                        active: isCurrent || qMouse.containsMouse
+                                        Layout.fillWidth: true
+                                    }
+
+                                    MarqueeText {
+                                        text: modelData.artist + " • " + modelData.album
+                                        color: root.pal.textMuted
+                                        fontPixelSize: 11
+                                        active: qMouse.containsMouse
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Label {
+                                    text: modelData.hasLyrics ? "LRC" : ""
+                                    color: isCurrent ? root.pal.accent : root.pal.textDim
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Label {
+                                    text: modelData.duration > 0 ? root.formatTime(modelData.duration * 1000) : "--:--"
+                                    color: root.pal.textMuted
+                                    font.pixelSize: 11
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -921,7 +1106,7 @@ ApplicationWindow {
         // Bottom Playback Bar
         Rectangle {
             Layout.fillWidth: true
-            height: 78
+            height: 76
             radius: 10
             color: root.pal.surface
             border.color: root.pal.hairline
@@ -929,59 +1114,78 @@ ApplicationWindow {
 
             Behavior on color { ColorAnimation { duration: 180 } }
 
-            RowLayout {
+            Item {
                 anchors.fill: parent
                 anchors.leftMargin: 14
                 anchors.rightMargin: 16
-                spacing: 14
 
-                RoundedCover {
-                    Layout.preferredWidth: 50
-                    Layout.preferredHeight: 50
-                    source: bridge.currentCoverUrl
-                    radius: 8
-                    iconSize: 18
-                }
-
+                // Center Zone: Dead-center Transport Controls + Scrubber
                 ColumnLayout {
-                    Layout.preferredWidth: 230
-                    spacing: 2
-
-                    MarqueeText {
-                        text: bridge.currentTitle
-                        color: root.pal.textPrimary
-                        fontWeight: Font.DemiBold
-                        fontPixelSize: 13
-                        active: bridge.isPlaying
-                        Layout.fillWidth: true
-                    }
-                    MarqueeText {
-                        text: bridge.currentArtist
-                        color: root.pal.textSecondary
-                        fontPixelSize: 11
-                        fontWeight: Font.Normal
-                        active: bridge.isPlaying
-                        Layout.fillWidth: true
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
+                    id: centerZone
+                    anchors.centerIn: parent
+                    width: Math.min(480, Math.max(280, parent.width * 0.40))
+                    spacing: 5
 
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
-                        spacing: 14
+                        spacing: 10
+
+                        // Shuffle (grouped cleanly with transport)
+                        Item {
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 15
+                                color: shuffleBtnMouse.containsMouse ? root.pal.controlHover : "transparent"
+                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "󰒟"
+                                    color: shuffleBtnMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                    font.pixelSize: 14
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                }
+                            }
+
+                            MouseArea {
+                                id: shuffleBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: bridge.shuffleQueue()
+                            }
+
+                            ToolTip {
+                                id: shuffleToolTip
+                                visible: shuffleBtnMouse.containsMouse
+                                delay: 250
+                                text: "Shuffle upcoming tracks"
+                                background: Rectangle {
+                                    radius: 6
+                                    color: root.pal.windowBg
+                                    border.color: root.pal.rimLight
+                                    border.width: 1
+                                }
+                                contentItem: Text {
+                                    text: shuffleToolTip.text
+                                    color: root.pal.textPrimary
+                                    font.pixelSize: 11
+                                }
+                            }
+                        }
 
                         Button {
                             id: prevBtn
                             text: "󰒮"
                             onClicked: bridge.previousTrack()
                             background: Rectangle {
-                                radius: 7
+                                radius: 15
                                 color: prevBtn.hovered ? root.pal.controlHover : "transparent"
-                                implicitWidth: 32
-                                implicitHeight: 32
+                                implicitWidth: 30
+                                implicitHeight: 30
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
                             contentItem: Text {
@@ -998,12 +1202,12 @@ ApplicationWindow {
                             text: bridge.isPlaying ? "󰏤" : "󰐊"
                             onClicked: bridge.togglePlayPause()
                             background: Rectangle {
-                                radius: 8
+                                radius: 18
                                 color: playBtn.hovered ? root.pal.accent : root.pal.accentSoft
                                 border.color: root.pal.accentBorder
                                 border.width: 1
                                 implicitWidth: 36
-                                implicitHeight: 34
+                                implicitHeight: 36
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
                             contentItem: Text {
@@ -1021,10 +1225,10 @@ ApplicationWindow {
                             text: "󰒭"
                             onClicked: bridge.nextTrack()
                             background: Rectangle {
-                                radius: 7
+                                radius: 15
                                 color: nextBtn.hovered ? root.pal.controlHover : "transparent"
-                                implicitWidth: 32
-                                implicitHeight: 32
+                                implicitWidth: 30
+                                implicitHeight: 30
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
                             contentItem: Text {
@@ -1035,6 +1239,12 @@ ApplicationWindow {
                                 verticalAlignment: Text.AlignVCenter
                             }
                         }
+
+                        // Symmetrical spacer to keep Play/Pause dead-center
+                        Item {
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                        }
                     }
 
                     RowLayout {
@@ -1043,8 +1253,10 @@ ApplicationWindow {
 
                         Label {
                             text: root.formatTime(bridge.positionMs)
-                            color: root.pal.textMuted
-                            font.pixelSize: 11
+                            color: root.pal.textDim
+                            font.pixelSize: 10
+                            Layout.preferredWidth: 32
+                            horizontalAlignment: Text.AlignRight
                         }
 
                         Slider {
@@ -1059,18 +1271,17 @@ ApplicationWindow {
                                 x: seekSlider.leftPadding
                                 y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
                                 implicitWidth: 200
-                                implicitHeight: 6
+                                implicitHeight: (seekSlider.hovered || seekSlider.pressed) ? 6 : 4
                                 width: seekSlider.availableWidth
-                                height: 6
-                                radius: 3
+                                height: implicitHeight
+                                radius: height / 2
                                 color: root.pal.hairline
-                                border.color: "#14FFFFFF"
-                                border.width: 1
+                                Behavior on implicitHeight { NumberAnimation { duration: 120 } }
 
                                 Rectangle {
                                     width: seekSlider.visualPosition * parent.width
                                     height: parent.height
-                                    radius: 3
+                                    radius: parent.radius
                                     color: root.pal.accent
                                     Behavior on color { ColorAnimation { duration: 120 } }
                                 }
@@ -1079,101 +1290,242 @@ ApplicationWindow {
                             handle: Rectangle {
                                 x: seekSlider.leftPadding + seekSlider.visualPosition * (seekSlider.availableWidth - width)
                                 y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
-                                implicitWidth: seekSlider.pressed || seekSlider.hovered ? 12 : 8
+                                implicitWidth: (seekSlider.hovered || seekSlider.pressed) ? 10 : 0
                                 implicitHeight: implicitWidth
                                 radius: implicitWidth / 2
-                                color: root.pal.accent
-                                border.color: root.pal.textPrimary
-                                border.width: seekSlider.pressed ? 2 : 0
+                                color: root.pal.textPrimary
+                                opacity: (seekSlider.hovered || seekSlider.pressed) ? 1.0 : 0.0
                                 Behavior on implicitWidth { NumberAnimation { duration: 120 } }
+                                Behavior on opacity { NumberAnimation { duration: 120 } }
                             }
                         }
 
                         Label {
                             text: root.formatTime(bridge.durationMs)
-                            color: root.pal.textMuted
-                            font.pixelSize: 11
+                            color: root.pal.textDim
+                            font.pixelSize: 10
+                            Layout.preferredWidth: 32
                         }
                     }
                 }
 
-                // Synced Lyrics Toggle Button + Tooltip
-                Item {
-                    Layout.preferredWidth: 34
-                    Layout.preferredHeight: 34
+                // Left Zone: Full available space up to Center Zone
+                RowLayout {
+                    anchors.left: parent.left
+                    anchors.right: centerZone.left
+                    anchors.rightMargin: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 12
 
-                    Rectangle {
-                        anchors.fill: parent
+                    RoundedCover {
+                        Layout.preferredWidth: 48
+                        Layout.preferredHeight: 48
+                        source: bridge.currentCoverUrl
                         radius: 8
-                        color: !bridge.hasLyrics
-                            ? "transparent"
-                            : (root.lyricsOpen
-                                ? root.pal.accentSoft
-                                : (lyricsBtnMouse.containsMouse ? root.pal.controlHover : root.pal.controlBg))
-                        border.color: !bridge.hasLyrics
-                            ? root.pal.hairline
-                            : (root.lyricsOpen ? root.pal.accentBorder : (lyricsBtnMouse.containsMouse ? root.pal.rimLight : root.pal.hairline))
-                        border.width: 1
-                        opacity: bridge.hasLyrics ? 1.0 : 0.38
-                        Behavior on color { ColorAnimation { duration: 120 } }
-                        Behavior on opacity { NumberAnimation { duration: 120 } }
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "󰲸"
-                            color: (bridge.hasLyrics && root.lyricsOpen)
-                                ? root.pal.accent
-                                : (bridge.hasLyrics ? root.pal.textPrimary : root.pal.textDim)
-                            font.pixelSize: 15
-                        }
+                        iconSize: 18
                     }
 
-                    MouseArea {
-                        id: lyricsBtnMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: bridge.hasLyrics ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: {
-                            if (bridge.hasLyrics) {
-                                root.lyricsOpen = !root.lyricsOpen
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        MarqueeText {
+                            text: bridge.currentTitle
+                            color: root.pal.textPrimary
+                            fontWeight: Font.DemiBold
+                            fontPixelSize: 13
+                            active: bridge.isPlaying
+                            Layout.fillWidth: true
+                        }
+                        MarqueeText {
+                            text: bridge.currentArtist
+                            color: root.pal.textMuted
+                            fontPixelSize: 11
+                            fontWeight: Font.Normal
+                            active: bridge.isPlaying
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+
+                // Right Zone: Mirror space from Center Zone to Right Edge
+                RowLayout {
+                    anchors.left: centerZone.right
+                    anchors.leftMargin: 20
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+
+                    Item { Layout.fillWidth: true }
+
+                    // Synced Lyrics Toggle (Microphone icon, borderless + active dot)
+                    Item {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: (bridge.hasLyrics && lyricsBtnMouse.containsMouse) ? root.pal.controlHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "󰍬"
+                                color: !bridge.hasLyrics
+                                    ? root.pal.textDim
+                                    : (root.lyricsOpen ? root.pal.accent : (lyricsBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary))
+                                opacity: bridge.hasLyrics ? 1.0 : 0.35
+                                font.pixelSize: 16
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 2
+                                width: 4
+                                height: 4
+                                radius: 2
+                                color: root.pal.accent
+                                visible: bridge.hasLyrics && root.lyricsOpen
+                            }
+                        }
+
+                        MouseArea {
+                            id: lyricsBtnMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: bridge.hasLyrics ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (bridge.hasLyrics) {
+                                    root.lyricsOpen = !root.lyricsOpen
+                                }
+                            }
+                        }
+
+                        ToolTip {
+                            id: lyricsToolTip
+                            visible: lyricsBtnMouse.containsMouse
+                            delay: 250
+                            text: bridge.hasLyrics
+                                ? (root.lyricsOpen ? "Hide synced lyrics" : "Toggle synced lyrics")
+                                : "No lyrics available"
+                            background: Rectangle {
+                                radius: 6
+                                color: root.pal.windowBg
+                                border.color: root.pal.rimLight
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: lyricsToolTip.text
+                                color: root.pal.textPrimary
+                                font.pixelSize: 11
                             }
                         }
                     }
 
-                    ToolTip {
-                        id: lyricsToolTip
-                        visible: lyricsBtnMouse.containsMouse
-                        delay: 250
-                        text: bridge.hasLyrics
-                            ? (root.lyricsOpen ? "Hide synced lyrics" : "Toggle synced lyrics")
-                            : "No lyrics available"
-                        background: Rectangle {
-                            radius: 6
-                            color: root.pal.windowBg
-                            border.color: root.pal.rimLight
-                            border.width: 1
+                    // Up Next / Queue Toggle (Playlist icon, borderless + active dot)
+                    Item {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: queueBtnMouse.containsMouse ? root.pal.controlHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "󰲸"
+                                color: bridge.viewMode === "queue"
+                                    ? root.pal.accent
+                                    : (queueBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary)
+                                font.pixelSize: 16
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 2
+                                width: 4
+                                height: 4
+                                radius: 2
+                                color: root.pal.accent
+                                visible: bridge.viewMode === "queue"
+                            }
                         }
-                        contentItem: Text {
-                            text: lyricsToolTip.text
-                            color: root.pal.textPrimary
-                            font.pixelSize: 11
+
+                        MouseArea {
+                            id: queueBtnMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.toggleQueueView()
+                        }
+
+                        ToolTip {
+                            id: queueToolTip
+                            visible: queueBtnMouse.containsMouse
+                            delay: 250
+                            text: bridge.viewMode === "queue" ? "Close Up Next" : "Show Up Next"
+                            background: Rectangle {
+                                radius: 6
+                                color: root.pal.windowBg
+                                border.color: root.pal.rimLight
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: queueToolTip.text
+                                color: root.pal.textPrimary
+                                font.pixelSize: 11
+                            }
                         }
                     }
-                }
 
-                RowLayout {
-                    Layout.preferredWidth: 145
-                    spacing: 8
+                    // Subtle vertical hairline divider
+                    Rectangle {
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 18
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                        color: root.pal.hairline
+                    }
 
-                    Label {
-                        text: "󰕾"
-                        color: root.pal.textSecondary
-                        font.pixelSize: 14
+                    // Clickable Mute / Volume Icon
+                    Item {
+                        Layout.preferredWidth: 26
+                        Layout.preferredHeight: 26
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: bridge.volume <= 0.001 ? "󰝟" : "󰕾"
+                            color: muteMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary
+                            font.pixelSize: 15
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                        }
+
+                        MouseArea {
+                            id: muteMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (bridge.volume > 0.001) {
+                                    root.lastVolume = bridge.volume
+                                    bridge.setVolume(0)
+                                } else {
+                                    bridge.setVolume(root.lastVolume > 0.05 ? root.lastVolume : 0.85)
+                                }
+                            }
+                        }
                     }
 
                     Slider {
                         id: volumeSlider
-                        Layout.fillWidth: true
+                        Layout.preferredWidth: 92
                         from: 0
                         to: 1
                         value: bridge.volume
@@ -1182,19 +1534,18 @@ ApplicationWindow {
                         background: Rectangle {
                             x: volumeSlider.leftPadding
                             y: volumeSlider.topPadding + volumeSlider.availableHeight / 2 - height / 2
-                            implicitWidth: 90
-                            implicitHeight: 6
+                            implicitWidth: 92
+                            implicitHeight: (volumeSlider.hovered || volumeSlider.pressed) ? 6 : 4
                             width: volumeSlider.availableWidth
-                            height: 6
-                            radius: 3
+                            height: implicitHeight
+                            radius: height / 2
                             color: root.pal.hairline
-                            border.color: "#14FFFFFF"
-                            border.width: 1
+                            Behavior on implicitHeight { NumberAnimation { duration: 120 } }
 
                             Rectangle {
                                 width: volumeSlider.visualPosition * parent.width
                                 height: parent.height
-                                radius: 3
+                                radius: parent.radius
                                 color: root.pal.accent
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
@@ -1203,11 +1554,13 @@ ApplicationWindow {
                         handle: Rectangle {
                             x: volumeSlider.leftPadding + volumeSlider.visualPosition * (volumeSlider.availableWidth - width)
                             y: volumeSlider.topPadding + volumeSlider.availableHeight / 2 - height / 2
-                            implicitWidth: volumeSlider.pressed || volumeSlider.hovered ? 11 : 7
+                            implicitWidth: (volumeSlider.hovered || volumeSlider.pressed) ? 9 : 0
                             implicitHeight: implicitWidth
                             radius: implicitWidth / 2
-                            color: root.pal.accent
+                            color: root.pal.textPrimary
+                            opacity: (volumeSlider.hovered || volumeSlider.pressed) ? 1.0 : 0.0
                             Behavior on implicitWidth { NumberAnimation { duration: 120 } }
+                            Behavior on opacity { NumberAnimation { duration: 120 } }
                         }
                     }
                 }

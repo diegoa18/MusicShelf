@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import random
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,7 @@ class MusicShelfBridge(QObject):
     configChanged = Signal()
     themeChanged = Signal()
     viewChanged = Signal()
+    queueChanged = Signal()
 
     def __init__(
         self,
@@ -114,9 +116,11 @@ class MusicShelfBridge(QObject):
         self._queue: list[LibraryTrack] = []
         self._current_track: LibraryTrack | None = None
         self._current_queue_index = -1
+        self._queue_context_album: tuple[str, str] | None = None
 
         self._search_query = ""
-        self._view_mode = "albums"  # "albums" | "artist" | "album"
+        self._view_mode = "albums"  # "albums" | "artist" | "album" | "queue"
+        self._previous_view_mode = "albums"
         self._selected_artist = ""
         self._selected_album = ""
         self._selected_album_artist = ""
@@ -163,6 +167,11 @@ class MusicShelfBridge(QObject):
             "duration": t.duration or 0,
             "hasLyrics": t.lrc_path is not None,
         }
+
+    def _build_shuffled_tail(self, exclude_paths: set[Path]) -> list[LibraryTrack]:
+        tail = [t for t in self._all_tracks if t.path not in exclude_paths]
+        random.shuffle(tail)
+        return tail
 
     def _rebuild_albums_and_views(self) -> None:
         grouped: dict[tuple[str, str], list[LibraryTrack]] = {}
@@ -358,6 +367,97 @@ class MusicShelfBridge(QObject):
         self.viewChanged.emit()
         self.tracksChanged.emit()
 
+    @Slot()
+    def toggleQueueView(self) -> None:
+        if self._view_mode == "queue":
+            self._view_mode = self._previous_view_mode
+        else:
+            self._previous_view_mode = self._view_mode
+            self._view_mode = "queue"
+        self._rebuild_albums_and_views()
+        self.viewChanged.emit()
+        self.tracksChanged.emit()
+        self.queueChanged.emit()
+
+    # --- Queue ---
+
+    @Property(bool, notify=queueChanged)
+    def hasQueue(self) -> bool:
+        return len(self._queue) > 0
+
+    @Property(list, notify=queueChanged)
+    def queueTracks(self) -> list[dict[str, Any]]:
+        if not self._queue or self._current_queue_index < 0:
+            return []
+        result: list[dict[str, Any]] = []
+        for q_idx in range(self._current_queue_index, len(self._queue)):
+            t = self._queue[q_idx]
+            result.append(
+                {
+                    "queueIndex": q_idx,
+                    "path": str(t.path),
+                    "title": t.title,
+                    "artist": t.artist,
+                    "album": t.album,
+                    "duration": t.duration or 0,
+                    "hasLyrics": t.lrc_path is not None,
+                    "coverUrl": self._cover_url_for_track(t),
+                    "isCurrent": q_idx == self._current_queue_index,
+                }
+            )
+        return result
+
+    @Slot(int)
+    def playQueueIndex(self, queue_index: int) -> None:
+        if not (0 <= queue_index < len(self._queue)):
+            return
+        if queue_index == self._current_queue_index:
+            self.togglePlayPause()
+            return
+        self._current_queue_index = queue_index
+        self._start_track(self._queue[queue_index])
+        self.queueChanged.emit()
+
+    @Slot()
+    def shuffleLibrary(self) -> None:
+        if not self._all_tracks:
+            return
+        shuffled = list(self._all_tracks)
+        random.shuffle(shuffled)
+        self._queue = shuffled
+        self._current_queue_index = 0
+        self._queue_context_album = None
+        self._start_track(self._queue[0])
+        self.queueChanged.emit()
+
+    @Slot()
+    def shuffleQueue(self) -> None:
+        if self._current_track is None or not self._queue or self._current_queue_index < 0:
+            self.shuffleLibrary()
+            return
+
+        head = self._queue[: self._current_queue_index + 1]
+        remaining = self._queue[self._current_queue_index + 1 :]
+
+        if self._queue_context_album is not None:
+            ctx_artist, ctx_album = self._queue_context_album
+            same_album = [
+                t for t in remaining if t.artist == ctx_artist and t.album == ctx_album
+            ]
+            others = [
+                t
+                for t in remaining
+                if not (t.artist == ctx_artist and t.album == ctx_album)
+            ]
+            random.shuffle(same_album)
+            random.shuffle(others)
+            self._queue = head + same_album + others
+        else:
+            random.shuffle(remaining)
+            self._queue = head + remaining
+
+        self.queueChanged.emit()
+
     # --- Playback ---
 
     @Property(bool, notify=playbackChanged)
@@ -442,9 +542,12 @@ class MusicShelfBridge(QObject):
         ]
         if not album_tracks:
             return
-        self._queue = album_tracks
+        tail = self._build_shuffled_tail({t.path for t in album_tracks})
+        self._queue = album_tracks + tail
         self._current_queue_index = 0
+        self._queue_context_album = (album_tracks[0].artist, album_tracks[0].album)
         self._start_track(album_tracks[0])
+        self.queueChanged.emit()
 
     @Slot(int)
     def playSelectedAlbumTrack(self, index: int) -> None:
@@ -465,9 +568,12 @@ class MusicShelfBridge(QObject):
             self.togglePlayPause()
             return
 
-        self._queue = album_tracks
+        tail = self._build_shuffled_tail({t.path for t in album_tracks})
+        self._queue = album_tracks + tail
         self._current_queue_index = index
+        self._queue_context_album = (target.artist, target.album)
         self._start_track(target)
+        self.queueChanged.emit()
 
     @Slot()
     def togglePlayPause(self) -> None:
@@ -476,29 +582,30 @@ class MusicShelfBridge(QObject):
         elif self._current_track is not None:
             self._player.play()
         elif self._all_tracks:
-            self._queue = list(self._all_tracks)
-            self._current_queue_index = 0
-            self._start_track(self._queue[0])
+            self.shuffleLibrary()
 
     @Slot()
     def nextTrack(self) -> None:
-        if not self._queue:
-            if not self._all_tracks:
-                return
-            self._queue = list(self._all_tracks)
-            self._current_queue_index = -1
-        self._current_queue_index = (self._current_queue_index + 1) % len(self._queue)
+        if (
+            not self._queue
+            or self._current_queue_index < 0
+            or self._current_queue_index + 1 >= len(self._queue)
+        ):
+            return
+        self._current_queue_index += 1
         self._start_track(self._queue[self._current_queue_index])
+        self.queueChanged.emit()
 
     @Slot()
     def previousTrack(self) -> None:
-        if not self._queue:
-            if not self._all_tracks:
-                return
-            self._queue = list(self._all_tracks)
-            self._current_queue_index = 0
-        self._current_queue_index = (self._current_queue_index - 1) % len(self._queue)
+        if self._current_track is None:
+            return
+        if self._player.position() > 5000 or self._current_queue_index <= 0:
+            self.seek(0)
+            return
+        self._current_queue_index -= 1
         self._start_track(self._queue[self._current_queue_index])
+        self.queueChanged.emit()
 
     @Slot(int)
     def seek(self, position_ms: int) -> None:
