@@ -1,122 +1,137 @@
 from __future__ import annotations
 
+import colorsys
 import io
 from dataclasses import dataclass
 from pathlib import Path
 
-import mutagen
-from mutagen.flac import FLAC
-from mutagen.id3 import ID3
-from mutagen.mp4 import MP4
-from mutagen.oggopus import OggOpus
-from mutagen.oggvorbis import OggVorbis
-from PIL import Image, ImageStat
+from PIL import Image
 
-DEFAULT_ACCENT = "#38BDF8"
+from musicshelf.gui.covers import extract_cover_bytes
+
+DEFAULT_ACCENT = "#7DD3FC"
 
 
 @dataclass(slots=True, frozen=True)
 class GlassPalette:
-    window_bg: str = "#EE0B0F17"
-    surface: str = "#C4131A26"
-    card: str = "#9E1B2434"
-    border: str = "#2EFFFFFF"
+    window_bg: str = "#DF0B0D12"
+    surface: str = "#9E10131A"
+    card: str = "#66161A24"
+    control_bg: str = "#3812161F"
+    control_hover: str = "#16FFFFFF"
+    hairline: str = "#1CFFFFFF"
+    rim_light: str = "#2EFFFFFF"
     accent: str = DEFAULT_ACCENT
-    accent_soft: str = "#3838BDF8"
-    accent_text: str = "#090D14"
-    text_primary: str = "#F8FAFC"
-    text_muted: str = "#A1B0C4"
-
-
-def _extract_cover_bytes(audio_path: Path) -> bytes | None:
-    if not audio_path.exists():
-        return None
-    try:
-        audio = mutagen.File(audio_path)
-    except (mutagen.MutagenError, OSError):
-        return None
-
-    if audio is None:
-        return None
-
-    if isinstance(audio, FLAC) and audio.pictures:
-        return bytes(audio.pictures[0].data)
-
-    if isinstance(audio, ID3):
-        for tag in audio.values():
-            if tag.FrameID == "APIC" and getattr(tag, "data", None):
-                return bytes(tag.data)
-
-    if isinstance(audio, MP4):
-        covers = audio.tags.get("covr") if audio.tags else None
-        if covers:
-            return bytes(covers[0])
-
-    if isinstance(audio, (OggVorbis, OggOpus)):
-        pics = getattr(audio, "pictures", None) or []
-        if pics:
-            return bytes(pics[0].data)
-
-    return None
+    accent_soft: str = "#247DD3FC"
+    accent_border: str = "#887DD3FC"
+    accent_text: str = "#090C10"
+    text_primary: str = "#FFFFFF"
+    text_secondary: str = "#D4D4D8"
+    text_muted: str = "#A1A1AA"
+    text_dim: str = "#6C7086"
 
 
 def _rgb_to_hex(r: int, g: int, b: int) -> str:
-    return f"#{max(0, min(255, r)):02X}{max(0, min(255, g)):02X}{max(0, min(255, b)):02X}"
+    return (
+        f"#{max(0, min(255, int(r))):02X}"
+        f"{max(0, min(255, int(g))):02X}"
+        f"{max(0, min(255, int(b))):02X}"
+    )
 
 
-def _boost_for_ui(r: int, g: int, b: int) -> tuple[int, int, int]:
-    """Ensure the extracted dominant color remains legible and vibrant on dark glass."""
-    max_c = max(r, g, b)
-    min_c = min(r, g, b)
-    sat = (max_c - min_c) / max(max_c, 1)
-
-    # If the cover is near-monochrome or too dark, fall back to balanced accent
-    if max_c < 45 or sat < 0.14:
-        return (56, 189, 248)
-
-    # Lift dark tones slightly while keeping hue fidelity
-    if max_c < 140:
-        scale = 155 / max_c
-        r = min(255, int(r * scale))
-        g = min(255, int(g * scale))
-        b = min(255, int(b * scale))
-
-    return (r, g, b)
+def _with_alpha(hex_rgb: str, alpha_hex: str) -> str:
+    clean = hex_rgb.lstrip("#")
+    return f"#{alpha_hex}{clean}"
 
 
 def extract_dominant_color(audio_path: Path | None) -> tuple[int, int, int]:
-    if audio_path is None:
-        return (56, 189, 248)
-
-    raw = _extract_cover_bytes(audio_path)
+    """Extract the most prominent color from embedded cover art."""
+    raw = extract_cover_bytes(audio_path)
     if not raw:
-        return (56, 189, 248)
+        return (125, 211, 252)
 
     try:
         with Image.open(io.BytesIO(raw)) as img:
-            rgb = img.convert("RGB").resize((48, 48))
-            stat = ImageStat.Stat(rgb)
-            r, g, b = (int(round(v)) for v in stat.mean[:3])
-            return _boost_for_ui(r, g, b)
+            small = img.convert("RGB").resize((64, 64))
+            quantized = small.quantize(colors=6, method=Image.Quantize.MEDIANCUT)
+            palette = quantized.getpalette() or []
+            counts = quantized.getcolors() or []
+            if not counts or not palette:
+                return (125, 211, 252)
+
+            best_rgb: tuple[int, int, int] | None = None
+            best_score = -1.0
+
+            for count, idx in counts:
+                base = idx * 3
+                if base + 2 >= len(palette):
+                    continue
+                r, g, b = palette[base], palette[base + 1], palette[base + 2]
+                _, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                if v < 0.12 or (v > 0.94 and s < 0.12):
+                    continue
+                score = count * (0.65 + 0.75 * s) * (0.5 + 0.5 * v)
+                if score > best_score:
+                    best_score = score
+                    best_rgb = (r, g, b)
+
+            if best_rgb is not None:
+                return best_rgb
+
+            _, top_idx = max(counts, key=lambda item: item[0])
+            base = top_idx * 3
+            return (palette[base], palette[base + 1], palette[base + 2])
     except Exception:  # noqa: BLE001
-        return (56, 189, 248)
+        return (125, 211, 252)
+
+
+def _shape_strong_accent(r: int, g: int, b: int) -> tuple[int, int, int]:
+    """Produce a vivid, legible accent derived from the album's dominant hue."""
+    h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+    if s < 0.14:
+        return (228, 228, 231)
+
+    tuned_s = max(0.45, min(0.82, s * 1.08))
+    tuned_v = max(0.72, min(0.96, v * 1.12))
+    nr, ng, nb = colorsys.hsv_to_rgb(h, tuned_s, tuned_v)
+    return (round(nr * 255), round(ng * 255), round(nb * 255))
 
 
 def build_palette_from_track(audio_path: Path | None) -> GlassPalette:
-    r, g, b = extract_dominant_color(audio_path)
-    accent_hex = _rgb_to_hex(r, g, b)
-    tint_r = int(r * 0.14)
-    tint_g = int(g * 0.14)
-    tint_b = int(b * 0.14)
+    raw_r, raw_g, raw_b = extract_dominant_color(audio_path)
+    acc_r, acc_g, acc_b = _shape_strong_accent(raw_r, raw_g, raw_b)
+    accent_hex = _rgb_to_hex(acc_r, acc_g, acc_b)
+
+    h, _, _ = colorsys.rgb_to_hsv(raw_r / 255.0, raw_g / 255.0, raw_b / 255.0)
+    bg_r, bg_g, bg_b = colorsys.hsv_to_rgb(h, 0.34, 0.07)
+    surf_r, surf_g, surf_b = colorsys.hsv_to_rgb(h, 0.32, 0.11)
+    card_r, card_g, card_b = colorsys.hsv_to_rgb(h, 0.28, 0.16)
+
+    bg_hex = _rgb_to_hex(round(bg_r * 255), round(bg_g * 255), round(bg_b * 255))
+    surf_hex = _rgb_to_hex(
+        round(surf_r * 255), round(surf_g * 255), round(surf_b * 255)
+    )
+    card_hex = _rgb_to_hex(
+        round(card_r * 255), round(card_g * 255), round(card_b * 255)
+    )
+
+    luminance = 0.2126 * acc_r + 0.7152 * acc_g + 0.0722 * acc_b
+    accent_text = "#090C10" if luminance > 145 else "#FFFFFF"
 
     return GlassPalette(
-        window_bg=f"#EE{_rgb_to_hex(max(9, tint_r // 2), max(12, tint_g // 2), max(20, tint_b // 2))[1:]}",
-        surface=f"#C8{_rgb_to_hex(max(16, tint_r), max(21, tint_g), max(32, tint_b))[1:]}",
-        card=f"#A6{_rgb_to_hex(max(24, int(r * 0.20)), max(30, int(g * 0.20)), max(44, int(b * 0.20)))[1:]}",
-        border="#2EFFFFFF",
+        window_bg=_with_alpha(bg_hex, "E0"),
+        surface=_with_alpha(surf_hex, "A4"),
+        card=_with_alpha(card_hex, "6B"),
+        control_bg=_with_alpha(surf_hex, "52"),
+        control_hover="#16FFFFFF",
+        hairline="#1CFFFFFF",
+        rim_light="#2EFFFFFF",
         accent=accent_hex,
-        accent_soft=f"#38{accent_hex[1:]}",
-        accent_text="#090D14",
-        text_primary="#F8FAFC",
-        text_muted="#A6B4C8",
+        accent_soft=_with_alpha(accent_hex, "24"),
+        accent_border=_with_alpha(accent_hex, "88"),
+        accent_text=accent_text,
+        text_primary="#FFFFFF",
+        text_secondary="#D4D4D8",
+        text_muted="#A1A1AA",
+        text_dim="#6C7086",
     )
