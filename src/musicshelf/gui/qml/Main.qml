@@ -16,6 +16,7 @@ ApplicationWindow {
 
     readonly property var pal: bridge.palette
     property bool lyricsOpen: false
+    property bool nowPlayingOpen: false
 
     Behavior on color {
         ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
@@ -35,6 +36,37 @@ ApplicationWindow {
         var mins = Math.floor(totalSec / 60)
         var secs = totalSec % 60
         return mins + ":" + (secs < 10 ? "0" : "") + secs
+    }
+
+    // Minimal 3-bar animated equalizer for active playing track
+    component EqualizerBars: Row {
+        id: eq
+        property color barColor: root.pal.accent
+        property bool active: true
+        spacing: 2
+        height: 12
+
+        Repeater {
+            model: [
+                { minH: 3, maxH: 12, dur: 420 },
+                { minH: 4, maxH: 10, dur: 320 },
+                { minH: 3, maxH: 11, dur: 510 }
+            ]
+            Rectangle {
+                width: 2.5
+                height: modelData.minH
+                radius: 1.25
+                color: eq.barColor
+                anchors.bottom: parent.bottom
+
+                SequentialAnimation on height {
+                    running: eq.active && eq.visible
+                    loops: Animation.Infinite
+                    NumberAnimation { to: modelData.maxH; duration: modelData.dur; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: modelData.minH; duration: modelData.dur; easing.type: Easing.InOutSine }
+                }
+            }
+        }
     }
 
     // Reusable rounded cover with true GPU rounded mask
@@ -218,6 +250,44 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: !urlInput.activeFocus && !searchInput.activeFocus
         onActivated: bridge.previousTrack()
+    }
+    Shortcut {
+        sequence: "F"
+        context: Qt.ApplicationShortcut
+        enabled: !urlInput.activeFocus && !searchInput.activeFocus && bridge.currentTrackPath !== ""
+        onActivated: root.nowPlayingOpen = !root.nowPlayingOpen
+    }
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.ApplicationShortcut
+        enabled: root.nowPlayingOpen
+        onActivated: root.nowPlayingOpen = false
+    }
+
+    // Ambient blurred album cover backdrop
+    Item {
+        anchors.fill: parent
+        z: -1
+        clip: true
+
+        Image {
+            id: ambientImg
+            anchors.fill: parent
+            source: bridge.currentCoverUrl
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            visible: false
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            source: ambientImg
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 64
+            opacity: bridge.currentCoverUrl !== "" ? 0.24 : 0.0
+            Behavior on opacity { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+        }
     }
 
     ColumnLayout {
@@ -412,10 +482,151 @@ ApplicationWindow {
             }
         }
 
+        // Immersive Now Playing View (toggle via bottom cover click or 'F')
+        Rectangle {
+            id: nowPlayingStage
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.nowPlayingOpen
+            radius: 10
+            color: root.pal.surface
+            border.color: root.pal.hairline
+            border.width: 1
+            clip: true
+
+            Button {
+                id: closeNpBtn
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 14
+                z: 2
+                text: "✕"
+                onClicked: root.nowPlayingOpen = false
+                background: Rectangle {
+                    radius: 8
+                    color: closeNpBtn.hovered ? root.pal.controlHover : "transparent"
+                    border.color: closeNpBtn.hovered ? root.pal.rimLight : "transparent"
+                    border.width: 1
+                    implicitWidth: 32
+                    implicitHeight: 32
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: closeNpBtn.hovered ? root.pal.textPrimary : root.pal.textMuted
+                    font.pixelSize: 13
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 32
+                spacing: 40
+
+                // Left: Large Cover + Metadata
+                ColumnLayout {
+                    Layout.preferredWidth: bridge.hasLyrics ? 340 : parent.width
+                    Layout.alignment: Qt.AlignVCenter | Qt.AlignHCenter
+                    spacing: 16
+
+                    RoundedCover {
+                        Layout.preferredWidth: 290
+                        Layout.preferredHeight: 290
+                        Layout.alignment: Qt.AlignHCenter
+                        source: bridge.currentCoverUrl
+                        radius: 14
+                        iconSize: 56
+                        borderColor: root.pal.rimLight
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 360
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 4
+
+                        Label {
+                            text: bridge.currentTitle
+                            color: root.pal.textPrimary
+                            font.pixelSize: 22
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            Layout.fillWidth: true
+                        }
+
+                        Label {
+                            text: bridge.currentArtist
+                            color: root.pal.textSecondary
+                            font.pixelSize: 14
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+
+                // Right: Large Interactive Synced Lyrics (when available)
+                ListView {
+                    id: npLyricsView
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: bridge.hasLyrics
+                    clip: true
+                    spacing: 14
+                    model: bridge.lyricLines
+
+                    Connections {
+                        target: bridge
+                        function onLyricsChanged() {
+                            if (root.nowPlayingOpen && bridge.activeLyricIndex >= 0) {
+                                npLyricsView.positionViewAtIndex(
+                                    bridge.activeLyricIndex,
+                                    ListView.Center
+                                )
+                            }
+                        }
+                    }
+
+                    delegate: Item {
+                        readonly property bool activeLine: index === bridge.activeLyricIndex
+                        width: npLyricsView.width
+                        height: npLyricText.implicitHeight
+
+                        Text {
+                            id: npLyricText
+                            width: parent.width
+                            text: modelData
+                            wrapMode: Text.Wrap
+                            color: activeLine
+                                ? root.pal.accent
+                                : (npLyricMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted)
+                            font.pixelSize: activeLine ? 22 : 17
+                            font.weight: activeLine ? Font.DemiBold : Font.Normal
+                            opacity: (activeLine || npLyricMouse.containsMouse) ? 1.0 : 0.55
+                            Behavior on color { ColorAnimation { duration: 150 } }
+                            Behavior on opacity { NumberAnimation { duration: 150 } }
+                        }
+
+                        MouseArea {
+                            id: npLyricMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.seekToLyric(index)
+                        }
+                    }
+                }
+            }
+        }
+
         // Main Content: Library Explorer + Collapsible Synced Lyrics Panel
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: !root.nowPlayingOpen
             spacing: (root.lyricsOpen && bridge.hasLyrics) ? 14 : 0
             Behavior on spacing { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
@@ -867,11 +1078,19 @@ ApplicationWindow {
                                             border.width: 1
                                             visible: trackMouse.containsMouse || isCurrent
 
+                                            EqualizerBars {
+                                                anchors.centerIn: parent
+                                                barColor: root.pal.accent
+                                                active: isPlayingThis
+                                                visible: isPlayingThis && !trackMouse.containsMouse
+                                            }
+
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: isPlayingThis ? "󰏤" : "󰐊"
                                                 color: isCurrent ? root.pal.accent : root.pal.textPrimary
                                                 font.pixelSize: 12
+                                                visible: !(isPlayingThis && !trackMouse.containsMouse)
                                             }
                                         }
                                     }
@@ -1317,12 +1536,47 @@ ApplicationWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 12
 
-                    RoundedCover {
+                    Item {
                         Layout.preferredWidth: 48
                         Layout.preferredHeight: 48
-                        source: bridge.currentCoverUrl
-                        radius: 8
-                        iconSize: 18
+
+                        RoundedCover {
+                            anchors.fill: parent
+                            source: bridge.currentCoverUrl
+                            radius: 8
+                            iconSize: 18
+                            borderColor: (npCoverMouse.containsMouse || root.nowPlayingOpen) ? root.pal.accentBorder : root.pal.hairline
+                        }
+
+                        MouseArea {
+                            id: npCoverMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: bridge.currentTrackPath !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (bridge.currentTrackPath !== "") {
+                                    root.nowPlayingOpen = !root.nowPlayingOpen
+                                }
+                            }
+                        }
+
+                        ToolTip {
+                            id: npCoverTip
+                            visible: npCoverMouse.containsMouse && bridge.currentTrackPath !== ""
+                            delay: 250
+                            text: root.nowPlayingOpen ? "Close Now Playing (F)" : "Open Now Playing (F)"
+                            background: Rectangle {
+                                radius: 6
+                                color: root.pal.windowBg
+                                border.color: root.pal.rimLight
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: npCoverTip.text
+                                color: root.pal.textPrimary
+                                font.pixelSize: 11
+                            }
+                        }
                     }
 
                     ColumnLayout {
