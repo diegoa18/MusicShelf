@@ -565,6 +565,27 @@ ApplicationWindow {
                             horizontalAlignment: Text.AlignHCenter
                             Layout.fillWidth: true
                         }
+
+                        Rectangle {
+                            visible: bridge.currentAudioBadge !== ""
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.topMargin: 4
+                            radius: 6
+                            color: root.pal.controlBg
+                            border.color: root.pal.hairline
+                            border.width: 1
+                            implicitWidth: npBadgeLbl.implicitWidth + 16
+                            implicitHeight: 22
+
+                            Label {
+                                id: npBadgeLbl
+                                anchors.centerIn: parent
+                                text: bridge.currentAudioBadge
+                                color: root.pal.textMuted
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
                     }
                 }
 
@@ -688,6 +709,51 @@ ApplicationWindow {
                             font.pixelSize: 15
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                        }
+
+                        // Minimalist Album Sort Selector
+                        Row {
+                            visible: bridge.viewMode === "albums" && bridge.totalTracks > 0
+                            spacing: 4
+
+                            Repeater {
+                                model: [
+                                    { key: "artist", label: "Artist" },
+                                    { key: "album", label: "Album" },
+                                    { key: "year", label: "Year" },
+                                    { key: "recent", label: "Recent" }
+                                ]
+
+                                Rectangle {
+                                    readonly property bool active: bridge.albumSortMode === modelData.key
+                                    height: 26
+                                    width: sortLbl.implicitWidth + 14
+                                    radius: 6
+                                    color: active
+                                        ? root.pal.accentSoft
+                                        : (sortMouse.containsMouse ? root.pal.controlHover : "transparent")
+                                    border.color: active ? root.pal.accentBorder : root.pal.hairline
+                                    border.width: 1
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                                    Label {
+                                        id: sortLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: active ? root.pal.accent : root.pal.textMuted
+                                        font.pixelSize: 11
+                                        font.weight: active ? Font.DemiBold : Font.Normal
+                                    }
+
+                                    MouseArea {
+                                        id: sortMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.setAlbumSortMode(modelData.key)
+                                    }
+                                }
+                            }
                         }
 
                         Button {
@@ -943,6 +1009,62 @@ ApplicationWindow {
                                                     verticalAlignment: Text.AlignVCenter
                                                 }
                                             }
+
+                                            MenuSeparator {
+                                                padding: 4
+                                                contentItem: Rectangle {
+                                                    implicitHeight: 1
+                                                    color: root.pal.hairline
+                                                }
+                                            }
+
+                                            MenuItem {
+                                                text: "Play next"
+                                                onTriggered: bridge.playAlbumNext(modelData.album, modelData.artist)
+                                                background: Rectangle {
+                                                    color: parent.highlighted ? root.pal.accentSoft : "transparent"
+                                                    radius: 6
+                                                }
+                                                contentItem: Text {
+                                                    text: parent.text
+                                                    color: parent.highlighted ? root.pal.accent : root.pal.textPrimary
+                                                    font.pixelSize: 12
+                                                    leftPadding: 10
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                            }
+
+                                            MenuItem {
+                                                text: "Add to queue"
+                                                onTriggered: bridge.addAlbumToQueue(modelData.album, modelData.artist)
+                                                background: Rectangle {
+                                                    color: parent.highlighted ? root.pal.accentSoft : "transparent"
+                                                    radius: 6
+                                                }
+                                                contentItem: Text {
+                                                    text: parent.text
+                                                    color: parent.highlighted ? root.pal.accent : root.pal.textPrimary
+                                                    font.pixelSize: 12
+                                                    leftPadding: 10
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                            }
+
+                                            MenuItem {
+                                                text: "Open folder"
+                                                onTriggered: bridge.openAlbumFolder(modelData.album, modelData.artist)
+                                                background: Rectangle {
+                                                    color: parent.highlighted ? root.pal.accentSoft : "transparent"
+                                                    radius: 6
+                                                }
+                                                contentItem: Text {
+                                                    text: parent.text
+                                                    color: parent.highlighted ? root.pal.accent : root.pal.textPrimary
+                                                    font.pixelSize: 12
+                                                    leftPadding: 10
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1014,6 +1136,25 @@ ApplicationWindow {
                                 color: root.pal.textMuted
                                 font.pixelSize: 12
                                 Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                visible: bridge.selectedAlbumBadge !== ""
+                                radius: 6
+                                color: root.pal.controlBg
+                                border.color: root.pal.hairline
+                                border.width: 1
+                                implicitWidth: albumBadgeLbl.implicitWidth + 14
+                                implicitHeight: 22
+
+                                Label {
+                                    id: albumBadgeLbl
+                                    anchors.centerIn: parent
+                                    text: bridge.selectedAlbumBadge
+                                    color: root.pal.textMuted
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
                             }
                         }
 
@@ -1227,6 +1368,35 @@ ApplicationWindow {
                                     text: modelData.duration > 0 ? root.formatTime(modelData.duration * 1000) : "--:--"
                                     color: root.pal.textMuted
                                     font.pixelSize: 11
+                                }
+
+                                Item {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    visible: !isCurrent
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: 6
+                                        color: rmMouse.containsMouse ? root.pal.controlHover : "transparent"
+                                        opacity: (qMouse.containsMouse || rmMouse.containsMouse) ? 1.0 : 0.0
+                                        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "✕"
+                                            color: rmMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                            font.pixelSize: 11
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: rmMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.removeFromQueue(modelData.queueIndex)
+                                    }
                                 }
                             }
                         }

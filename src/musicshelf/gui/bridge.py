@@ -5,7 +5,9 @@ import random
 from pathlib import Path
 from typing import Any
 
+import mutagen
 from PySide6.QtCore import Property, QObject, QThread, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 from musicshelf.config import MusicShelfConfig, load_config, save_config
@@ -16,6 +18,35 @@ from musicshelf.gui.theme import GlassPalette, build_palette_from_track
 from musicshelf.library import LibraryIndex, LibraryTrack
 from musicshelf.pipeline import PipelineCallbacks, process_songs
 from musicshelf.providers import UrlType, get_provider
+
+
+def _extract_audio_badge(audio_path: Path | None) -> str:
+    """Return a concise technical badge like 'FLAC · 24-bit / 96 kHz' or 'M4A · 258 kbps'."""
+    if audio_path is None or not audio_path.exists():
+        return ""
+    ext = audio_path.suffix.lstrip(".").upper() or "AUDIO"
+    try:
+        audio = mutagen.File(audio_path)
+    except (mutagen.MutagenError, OSError):
+        return ext
+    if audio is None or not getattr(audio, "info", None):
+        return ext
+
+    info = audio.info
+    bits = getattr(info, "bits_per_sample", 0) or 0
+    sample_rate = getattr(info, "sample_rate", 0) or 0
+    bitrate = getattr(info, "bitrate", 0) or 0
+
+    if bits and sample_rate:
+        khz = sample_rate / 1000.0
+        khz_str = f"{int(khz)}" if khz.is_integer() else f"{khz:.1f}"
+        return f"{ext} · {bits}-bit / {khz_str} kHz"
+
+    if bitrate:
+        kbps = max(1, round(bitrate / 1000))
+        return f"{ext} · {kbps} kbps"
+
+    return ext
 
 
 class _DownloadWorker(QObject):
@@ -115,16 +146,19 @@ class MusicShelfBridge(QObject):
         self._albums: list[dict[str, Any]] = []
         self._queue: list[LibraryTrack] = []
         self._current_track: LibraryTrack | None = None
+        self._current_audio_badge = ""
         self._current_queue_index = -1
         self._queue_context_album: tuple[str, str] | None = None
 
         self._search_query = ""
+        self._album_sort_mode = "artist"  # "artist" | "album" | "year" | "recent"
         self._view_mode = "albums"  # "albums" | "artist" | "album" | "queue"
         self._previous_view_mode = "albums"
         self._selected_artist = ""
         self._selected_album = ""
         self._selected_album_artist = ""
         self._selected_album_year = 0
+        self._selected_album_badge = ""
         self._selected_album_cover = ""
         self._selected_album_tracks: list[dict[str, Any]] = []
 
@@ -173,6 +207,13 @@ class MusicShelfBridge(QObject):
         random.shuffle(tail)
         return tail
 
+    def _get_album_tracks(self, album: str, artist: str) -> list[LibraryTrack]:
+        return [
+            t
+            for t in self._all_tracks
+            if t.album == album and (not artist or t.artist == artist)
+        ]
+
     def _rebuild_albums_and_views(self) -> None:
         grouped: dict[tuple[str, str], list[LibraryTrack]] = {}
         for track in self._all_tracks:
@@ -191,34 +232,46 @@ class MusicShelfBridge(QObject):
             first = items[0]
             cover_url = self._cover_url_for_track(first)
             years = [it.year for it in items if it.year]
+            mtimes = []
+            for it in items:
+                try:
+                    mtimes.append(it.path.stat().st_mtime)
+                except OSError:
+                    pass
             albums_list.append(
                 {
                     "album": album,
                     "artist": artist,
                     "year": max(years) if years else 0,
+                    "mtime": max(mtimes) if mtimes else 0.0,
                     "trackCount": len(items),
                     "coverUrl": cover_url,
                 }
             )
 
-        albums_list.sort(
-            key=lambda a: (
-                str(a["artist"]).lower(),
-                str(a["album"]).lower(),
+        if self._album_sort_mode == "album":
+            albums_list.sort(
+                key=lambda a: (str(a["album"]).lower(), str(a["artist"]).lower())
             )
-        )
+        elif self._album_sort_mode == "year":
+            albums_list.sort(
+                key=lambda a: (-int(a["year"]), str(a["album"]).lower())
+            )
+        elif self._album_sort_mode == "recent":
+            albums_list.sort(
+                key=lambda a: (-float(a["mtime"]), str(a["album"]).lower())
+            )
+        else:
+            albums_list.sort(
+                key=lambda a: (str(a["artist"]).lower(), str(a["album"]).lower())
+            )
+
         self._albums = albums_list
 
         if self._view_mode == "album":
-            album_items = [
-                t
-                for t in self._all_tracks
-                if t.album == self._selected_album
-                and (
-                    not self._selected_album_artist
-                    or t.artist == self._selected_album_artist
-                )
-            ]
+            album_items = self._get_album_tracks(
+                self._selected_album, self._selected_album_artist
+            )
             if self._search_query:
                 q = self._search_query.lower()
                 album_items = [
@@ -235,12 +288,15 @@ class MusicShelfBridge(QObject):
             self._selected_album_year = max(years) if years else 0
             if album_items:
                 self._selected_album_cover = self._cover_url_for_track(album_items[0])
+                self._selected_album_badge = _extract_audio_badge(album_items[0].path)
             else:
                 self._selected_album_cover = ""
+                self._selected_album_badge = ""
         else:
             self._selected_album_tracks = []
             self._selected_album_cover = ""
             self._selected_album_year = 0
+            self._selected_album_badge = ""
 
     # --- Theme ---
 
@@ -270,6 +326,21 @@ class MusicShelfBridge(QObject):
     def albums(self) -> list[dict[str, Any]]:
         return self._albums
 
+    @Property(str, notify=viewChanged)
+    def albumSortMode(self) -> str:
+        return self._album_sort_mode
+
+    @Slot(str)
+    def setAlbumSortMode(self, mode: str) -> None:
+        if mode not in {"artist", "album", "year", "recent"}:
+            return
+        if self._album_sort_mode == mode:
+            return
+        self._album_sort_mode = mode
+        self._rebuild_albums_and_views()
+        self.viewChanged.emit()
+        self.tracksChanged.emit()
+
     @Property(int, notify=tracksChanged)
     def totalTracks(self) -> int:
         return len(self._all_tracks)
@@ -293,6 +364,10 @@ class MusicShelfBridge(QObject):
     @Property(int, notify=viewChanged)
     def selectedAlbumYear(self) -> int:
         return self._selected_album_year
+
+    @Property(str, notify=viewChanged)
+    def selectedAlbumBadge(self) -> str:
+        return self._selected_album_badge
 
     @Property(str, notify=viewChanged)
     def selectedAlbumCover(self) -> str:
@@ -367,6 +442,15 @@ class MusicShelfBridge(QObject):
         self.viewChanged.emit()
         self.tracksChanged.emit()
 
+    @Slot(str, str)
+    def openAlbumFolder(self, album: str, artist: str) -> None:
+        tracks = self._get_album_tracks(album, artist)
+        if not tracks:
+            return
+        folder = tracks[0].path.parent
+        if folder.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     @Slot()
     def toggleQueueView(self) -> None:
         if self._view_mode == "queue":
@@ -418,6 +502,38 @@ class MusicShelfBridge(QObject):
         self._start_track(self._queue[queue_index])
         self.queueChanged.emit()
 
+    @Slot(int)
+    def removeFromQueue(self, queue_index: int) -> None:
+        if self._current_queue_index < 0:
+            return
+        if queue_index <= self._current_queue_index or queue_index >= len(self._queue):
+            return
+        self._queue.pop(queue_index)
+        self.queueChanged.emit()
+
+    @Slot(str, str)
+    def playAlbumNext(self, album: str, artist: str) -> None:
+        album_tracks = self._get_album_tracks(album, artist)
+        if not album_tracks:
+            return
+        if self._current_track is None or self._current_queue_index < 0:
+            self.playAlbumFromStart(album, artist)
+            return
+        insert_pos = self._current_queue_index + 1
+        self._queue[insert_pos:insert_pos] = album_tracks
+        self.queueChanged.emit()
+
+    @Slot(str, str)
+    def addAlbumToQueue(self, album: str, artist: str) -> None:
+        album_tracks = self._get_album_tracks(album, artist)
+        if not album_tracks:
+            return
+        if self._current_track is None or self._current_queue_index < 0:
+            self.playAlbumFromStart(album, artist)
+            return
+        self._queue.extend(album_tracks)
+        self.queueChanged.emit()
+
     @Slot()
     def shuffleLibrary(self) -> None:
         if not self._all_tracks:
@@ -432,7 +548,11 @@ class MusicShelfBridge(QObject):
 
     @Slot()
     def shuffleQueue(self) -> None:
-        if self._current_track is None or not self._queue or self._current_queue_index < 0:
+        if (
+            self._current_track is None
+            or not self._queue
+            or self._current_queue_index < 0
+        ):
             self.shuffleLibrary()
             return
 
@@ -477,6 +597,10 @@ class MusicShelfBridge(QObject):
         return self._current_track.artist if self._current_track is not None else ""
 
     @Property(str, notify=playbackChanged)
+    def currentAudioBadge(self) -> str:
+        return self._current_audio_badge
+
+    @Property(str, notify=playbackChanged)
     def currentTitle(self) -> str:
         if self._current_track is not None:
             return self._current_track.title
@@ -514,6 +638,7 @@ class MusicShelfBridge(QObject):
 
     def _start_track(self, track: LibraryTrack) -> None:
         self._current_track = track
+        self._current_audio_badge = _extract_audio_badge(track.path)
         self._lyric_lines = load_lrc_file(track.lrc_path)
         self._active_lyric_index = -1
         self.lyricsChanged.emit()
@@ -535,11 +660,7 @@ class MusicShelfBridge(QObject):
             self.togglePlayPause()
             return
 
-        album_tracks = [
-            t
-            for t in self._all_tracks
-            if t.album == album and (not artist or t.artist == artist)
-        ]
+        album_tracks = self._get_album_tracks(album, artist)
         if not album_tracks:
             return
         tail = self._build_shuffled_tail({t.path for t in album_tracks})
@@ -551,15 +672,9 @@ class MusicShelfBridge(QObject):
 
     @Slot(int)
     def playSelectedAlbumTrack(self, index: int) -> None:
-        album_tracks = [
-            t
-            for t in self._all_tracks
-            if t.album == self._selected_album
-            and (
-                not self._selected_album_artist
-                or t.artist == self._selected_album_artist
-            )
-        ]
+        album_tracks = self._get_album_tracks(
+            self._selected_album, self._selected_album_artist
+        )
         if not (0 <= index < len(album_tracks)):
             return
 
