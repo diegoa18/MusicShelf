@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
+import socket
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 import mutagen
-from PySide6.QtCore import Property, QObject, QThread, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
@@ -14,6 +20,7 @@ from musicshelf.config import MusicShelfConfig, load_config, save_config
 from musicshelf.exceptions import MusicShelfError
 from musicshelf.gui.covers import CoverImageProvider, get_or_create_cover_file
 from musicshelf.gui.lrc import LyricLine, active_line_index, load_lrc_file
+from musicshelf.gui.session import PlaybackSession, load_session, save_session
 from musicshelf.gui.theme import GlassPalette, build_palette_from_track
 from musicshelf.library import LibraryIndex, LibraryTrack
 from musicshelf.pipeline import PipelineCallbacks, process_songs
@@ -121,6 +128,48 @@ class _DownloadWorker(QObject):
             self.failed.emit(f"Unexpected error: {exc}")
 
 
+class _LyricsFetchWorker(QObject):
+    finished = Signal(str, bool, str)
+
+    def __init__(self, track: LibraryTrack) -> None:
+        super().__init__()
+        self._track = track
+
+    @Slot()
+    def run(self) -> None:
+        params: dict[str, str] = {
+            "artist_name": self._track.artist,
+            "track_name": self._track.title,
+        }
+        if self._track.album:
+            params["album_name"] = self._track.album
+        if self._track.duration and self._track.duration > 0:
+            params["duration"] = str(int(round(self._track.duration)))
+
+        url = "https://lrclib.net/api/get?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "MusicShelf/1.0 (https://github.com/)"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            self.finished.emit(str(self._track.path), False, "No synced lyrics found")
+            return
+
+        synced = (data.get("syncedLyrics") or "").strip() if isinstance(data, dict) else ""
+        if not synced:
+            self.finished.emit(str(self._track.path), False, "No synced lyrics found")
+            return
+
+        lrc_path = self._track.path.with_suffix(".lrc")
+        try:
+            lrc_path.write_text(synced + "\n", encoding="utf-8")
+            self.finished.emit(str(self._track.path), True, str(lrc_path))
+        except OSError as exc:
+            self.finished.emit(str(self._track.path), False, f"Failed to save .lrc: {exc}")
+
+
 class MusicShelfBridge(QObject):
     tracksChanged = Signal()
     playbackChanged = Signal()
@@ -131,6 +180,8 @@ class MusicShelfBridge(QObject):
     themeChanged = Signal()
     viewChanged = Signal()
     queueChanged = Signal()
+    connectivityChanged = Signal()
+    _connectivityResult = Signal(bool)
 
     def __init__(
         self,
@@ -149,6 +200,8 @@ class MusicShelfBridge(QObject):
         self._current_audio_badge = ""
         self._current_queue_index = -1
         self._queue_context_album: tuple[str, str] | None = None
+        self._repeat_mode = "off"  # "off" | "queue" | "track"
+        self._pending_seek_ms: int | None = None
 
         self._search_query = ""
         self._album_sort_mode = "artist"  # "artist" | "album" | "year" | "recent"
@@ -165,6 +218,11 @@ class MusicShelfBridge(QObject):
         self._palette = GlassPalette()
         self._lyric_lines: list[LyricLine] = []
         self._active_lyric_index = -1
+
+        self._is_online = True
+        self._fetching_lyrics = False
+        self._lyrics_thread: QThread | None = None
+        self._lyrics_worker: _LyricsFetchWorker | None = None
 
         self._downloading = False
         self._download_status = ""
@@ -183,6 +241,13 @@ class MusicShelfBridge(QObject):
         self._player.mediaStatusChanged.connect(self._on_media_status_changed)
 
         self.refreshLibrary()
+        self._restore_session()
+        self._connectivityResult.connect(self._apply_connectivity)
+        self._net_timer = QTimer(self)
+        self._net_timer.setInterval(15000)
+        self._net_timer.timeout.connect(self._check_connectivity_async)
+        self._net_timer.start()
+        self._check_connectivity_async()
 
     def _cover_url_for_track(self, track: LibraryTrack) -> str:
         cached_path = get_or_create_cover_file(track.path)
@@ -626,6 +691,68 @@ class MusicShelfBridge(QObject):
     def durationMs(self) -> int:
         return max(int(self._player.duration()), 0)
 
+    @Property(str, notify=playbackChanged)
+    def repeatMode(self) -> str:
+        return self._repeat_mode
+
+    @Slot()
+    def cycleRepeatMode(self) -> None:
+        order = ("off", "queue", "track")
+        idx = order.index(self._repeat_mode) if self._repeat_mode in order else 0
+        self._repeat_mode = order[(idx + 1) % len(order)]
+        self.playbackChanged.emit()
+
+    @Slot()
+    def saveSession(self) -> None:
+        session = PlaybackSession(
+            track_path=str(self._current_track.path) if self._current_track else "",
+            position_ms=int(self._player.position()),
+            volume=float(self._audio_output.volume()),
+            repeat_mode=self._repeat_mode,
+            queue_paths=[str(t.path) for t in self._queue],
+            queue_index=self._current_queue_index,
+        )
+        save_session(session)
+
+    def _restore_session(self) -> None:
+        session = load_session()
+        self._audio_output.setVolume(session.volume)
+        self._repeat_mode = session.repeat_mode
+
+        by_path = {str(t.path): t for t in self._all_tracks}
+        restored_queue = [by_path[p] for p in session.queue_paths if p in by_path]
+
+        target_track = by_path.get(session.track_path)
+        if target_track is None:
+            self.playbackChanged.emit()
+            return
+
+        if restored_queue:
+            self._queue = restored_queue
+            if 0 <= session.queue_index < len(restored_queue) and restored_queue[session.queue_index].path == target_track.path:
+                self._current_queue_index = session.queue_index
+            else:
+                self._current_queue_index = next(
+                    (i for i, t in enumerate(restored_queue) if t.path == target_track.path),
+                    0,
+                )
+        else:
+            self._queue = [target_track]
+            self._current_queue_index = 0
+
+        self._current_track = target_track
+        self._current_audio_badge = _extract_audio_badge(target_track.path)
+        self._lyric_lines = load_lrc_file(target_track.lrc_path)
+        self._active_lyric_index = active_line_index(self._lyric_lines, session.position_ms)
+        self._palette = build_palette_from_track(target_track.path)
+        self._pending_seek_ms = session.position_ms
+
+        self._player.setSource(QUrl.fromLocalFile(str(target_track.path)))
+        self.lyricsChanged.emit()
+        self.themeChanged.emit()
+        self.queueChanged.emit()
+        self.playbackChanged.emit()
+
     @Property(float, notify=playbackChanged)
     def volume(self) -> float:
         return float(self._audio_output.volume())
@@ -737,7 +864,35 @@ class MusicShelfBridge(QObject):
             self.lyricsChanged.emit()
 
     def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
+        if (
+            self._pending_seek_ms is not None
+            and status
+            in (
+                QMediaPlayer.MediaStatus.LoadedMedia,
+                QMediaPlayer.MediaStatus.BufferedMedia,
+            )
+        ):
+            seek_ms = self._pending_seek_ms
+            self._pending_seek_ms = None
+            if seek_ms > 0:
+                self._player.setPosition(seek_ms)
+                self.positionChanged.emit()
+            return
+
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            if self._repeat_mode == "track":
+                self.seek(0)
+                self._player.play()
+                return
+            if (
+                self._repeat_mode == "queue"
+                and self._queue
+                and self._current_queue_index + 1 >= len(self._queue)
+            ):
+                self._current_queue_index = 0
+                self._start_track(self._queue[0])
+                self.queueChanged.emit()
+                return
             self.nextTrack()
 
     # --- Synced Lyrics ---
@@ -761,6 +916,72 @@ class MusicShelfBridge(QObject):
             self.seek(target_ms)
             self._active_lyric_index = index
             self.lyricsChanged.emit()
+
+    @Property(bool, notify=connectivityChanged)
+    def isOnline(self) -> bool:
+        return self._is_online
+
+    def _check_connectivity_async(self) -> None:
+        def _probe() -> None:
+            online = False
+            for host, port in (("1.1.1.1", 53), ("8.8.8.8", 53)):
+                try:
+                    with socket.create_connection((host, port), timeout=1.5):
+                        online = True
+                        break
+                except OSError:
+                    continue
+            self._connectivityResult.emit(online)
+
+        threading.Thread(target=_probe, daemon=True).start()
+
+    def _apply_connectivity(self, online: bool) -> None:
+        if self._is_online != online:
+            self._is_online = online
+            self.connectivityChanged.emit()
+
+    @Property(bool, notify=lyricsChanged)
+    def isFetchingLyrics(self) -> bool:
+        return self._fetching_lyrics
+
+    @Slot()
+    def fetchCurrentLyrics(self) -> None:
+        if (
+            self._current_track is None
+            or not self._is_online
+            or self._fetching_lyrics
+            or len(self._lyric_lines) > 0
+        ):
+            return
+
+        self._fetching_lyrics = True
+        self.lyricsChanged.emit()
+
+        thread = QThread(self)
+        worker = _LyricsFetchWorker(self._current_track)
+        worker.moveToThread(thread)
+
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_lyrics_fetched)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+
+        self._lyrics_thread = thread
+        self._lyrics_worker = worker
+        thread.start()
+
+    def _on_lyrics_fetched(self, track_path: str, found: bool, info: str) -> None:
+        self._fetching_lyrics = False
+        if found:
+            lrc_file = Path(info)
+            if self._current_track is not None and str(self._current_track.path) == track_path:
+                self._lyric_lines = load_lrc_file(lrc_file)
+                self._active_lyric_index = active_line_index(
+                    self._lyric_lines, int(self._player.position())
+                )
+            self.refreshLibrary()
+        self.lyricsChanged.emit()
 
     # --- Background Downloads ---
 

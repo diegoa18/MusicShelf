@@ -22,11 +22,16 @@ ApplicationWindow {
         ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
     }
 
+    property bool pendingLyricsAutoOpen: false
+
     Connections {
         target: bridge
         function onLyricsChanged() {
             if (!bridge.hasLyrics) {
                 root.lyricsOpen = false
+            } else if (root.pendingLyricsAutoOpen) {
+                root.pendingLyricsAutoOpen = false
+                root.lyricsOpen = true
             }
         }
     }
@@ -260,8 +265,34 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
-        enabled: root.nowPlayingOpen
-        onActivated: root.nowPlayingOpen = false
+        enabled: root.nowPlayingOpen || searchInput.activeFocus || urlInput.activeFocus
+        onActivated: {
+            if (root.nowPlayingOpen) {
+                root.nowPlayingOpen = false
+            } else {
+                searchInput.focus = false
+                urlInput.focus = false
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+K"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            root.nowPlayingOpen = false
+            searchInput.forceActiveFocus()
+            searchInput.selectAll()
+        }
+    }
+    Shortcut {
+        sequence: "/"
+        context: Qt.ApplicationShortcut
+        enabled: !urlInput.activeFocus && !searchInput.activeFocus
+        onActivated: {
+            root.nowPlayingOpen = false
+            searchInput.forceActiveFocus()
+            searchInput.selectAll()
+        }
     }
 
     // Ambient blurred album cover backdrop
@@ -307,10 +338,16 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
             }
 
+            Item {
+                Layout.fillWidth: true
+                visible: !bridge.isOnline
+            }
+
             Rectangle {
                 Layout.fillWidth: true
                 height: 36
                 radius: 8
+                visible: bridge.isOnline
                 color: root.pal.controlBg
                 border.color: urlInput.activeFocus ? root.pal.accentBorder : root.pal.hairline
                 border.width: 1
@@ -1629,10 +1666,66 @@ ApplicationWindow {
                             }
                         }
 
-                        // Symmetrical spacer to keep Play/Pause dead-center
+                        // Repeat Mode Toggle (Off / Queue / Track)
                         Item {
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 15
+                                color: repeatBtnMouse.containsMouse ? root.pal.controlHover : "transparent"
+                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: bridge.repeatMode === "track" ? "󰑘" : "󰑖"
+                                    color: bridge.repeatMode !== "off"
+                                        ? root.pal.accent
+                                        : (repeatBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted)
+                                    font.pixelSize: 14
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                }
+
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: 2
+                                    width: 4
+                                    height: 4
+                                    radius: 2
+                                    color: root.pal.accent
+                                    visible: bridge.repeatMode !== "off"
+                                }
+                            }
+
+                            MouseArea {
+                                id: repeatBtnMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: bridge.cycleRepeatMode()
+                            }
+
+                            ToolTip {
+                                id: repeatToolTip
+                                visible: repeatBtnMouse.containsMouse
+                                delay: 250
+                                text: bridge.repeatMode === "track"
+                                    ? "Repeat: Track"
+                                    : (bridge.repeatMode === "queue" ? "Repeat: Queue" : "Repeat: Off")
+                                background: Rectangle {
+                                    radius: 6
+                                    color: root.pal.windowBg
+                                    border.color: root.pal.rimLight
+                                    border.width: 1
+                                }
+                                contentItem: Text {
+                                    text: repeatToolTip.text
+                                    color: root.pal.textPrimary
+                                    font.pixelSize: 11
+                                }
+                            }
                         }
                     }
 
@@ -1782,26 +1875,28 @@ ApplicationWindow {
 
                     Item { Layout.fillWidth: true }
 
-                    // Synced Lyrics Toggle (Microphone icon, borderless + active dot)
+                    // Synced Lyrics Toggle / On-Demand LRCLIB Fetch
                     Item {
+                        readonly property bool canFetch: !bridge.hasLyrics && bridge.isOnline && bridge.currentTrackPath !== "" && !bridge.isFetchingLyrics
                         Layout.preferredWidth: 32
                         Layout.preferredHeight: 32
 
                         Rectangle {
                             anchors.fill: parent
                             radius: 8
-                            color: (bridge.hasLyrics && lyricsBtnMouse.containsMouse) ? root.pal.controlHover : "transparent"
+                            color: ((bridge.hasLyrics || parent.canFetch) && lyricsBtnMouse.containsMouse) ? root.pal.controlHover : "transparent"
                             Behavior on color { ColorAnimation { duration: 120 } }
 
                             Text {
                                 anchors.centerIn: parent
-                                text: "󰍬"
-                                color: !bridge.hasLyrics
-                                    ? root.pal.textDim
-                                    : (root.lyricsOpen ? root.pal.accent : (lyricsBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary))
-                                opacity: bridge.hasLyrics ? 1.0 : 0.35
+                                text: bridge.isFetchingLyrics ? "󰑓" : "󰍬"
+                                color: bridge.hasLyrics
+                                    ? (root.lyricsOpen ? root.pal.accent : (lyricsBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary))
+                                    : (parent.parent.canFetch && lyricsBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textDim)
+                                opacity: bridge.hasLyrics ? 1.0 : (parent.parent.canFetch ? 0.65 : 0.32)
                                 font.pixelSize: 16
                                 Behavior on color { ColorAnimation { duration: 120 } }
+                                Behavior on opacity { NumberAnimation { duration: 120 } }
                             }
 
                             Rectangle {
@@ -1820,10 +1915,13 @@ ApplicationWindow {
                             id: lyricsBtnMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            cursorShape: bridge.hasLyrics ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            cursorShape: (bridge.hasLyrics || parent.canFetch) ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
                                 if (bridge.hasLyrics) {
                                     root.lyricsOpen = !root.lyricsOpen
+                                } else if (parent.canFetch) {
+                                    root.pendingLyricsAutoOpen = true
+                                    bridge.fetchCurrentLyrics()
                                 }
                             }
                         }
@@ -1832,9 +1930,13 @@ ApplicationWindow {
                             id: lyricsToolTip
                             visible: lyricsBtnMouse.containsMouse
                             delay: 250
-                            text: bridge.hasLyrics
-                                ? (root.lyricsOpen ? "Hide synced lyrics" : "Toggle synced lyrics")
-                                : "No lyrics available"
+                            text: bridge.isFetchingLyrics
+                                ? "Searching synced lyrics..."
+                                : (bridge.hasLyrics
+                                    ? (root.lyricsOpen ? "Hide synced lyrics" : "Toggle synced lyrics")
+                                    : (bridge.isOnline && bridge.currentTrackPath !== ""
+                                        ? "Fetch synced lyrics"
+                                        : "No lyrics available (Offline)"))
                             background: Rectangle {
                                 radius: 6
                                 color: root.pal.windowBg
