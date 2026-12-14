@@ -524,29 +524,150 @@ ApplicationWindow {
         }
     }
 
-    // Ambient blurred album cover backdrop
+    // Seamless 6-color organic mesh gradient (low-res blur upscaled smoothly = zero hard edges)
     Item {
+        id: ambientBackdrop
         anchors.fill: parent
         z: -1
         clip: true
 
-        Image {
-            id: ambientImg
+        Rectangle {
             anchors.fill: parent
-            source: bridge.currentCoverUrl
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            visible: false
+            color: root.pal.windowBg
+            Behavior on color { ColorAnimation { duration: 700 } }
         }
 
+        Item {
+            id: lavaLowRes
+            width: 180
+            height: 112
+            visible: false
+
+            Rectangle {
+                anchors.fill: parent
+                color: root.pal.windowBg
+                Behavior on color { ColorAnimation { duration: 700 } }
+            }
+
+            Rectangle {
+                id: blob1
+                width: 140; height: 140; radius: 70
+                color: root.pal.blob1 || root.pal.accent
+                opacity: 0.78
+                x: -35; y: -30
+                Behavior on color { ColorAnimation { duration: 900 } }
+                SequentialAnimation on x {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: 75; duration: 15000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: -35; duration: 17000; easing.type: Easing.InOutSine }
+                }
+                SequentialAnimation on y {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: 25; duration: 18000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: -30; duration: 16000; easing.type: Easing.InOutSine }
+                }
+            }
+
+            Rectangle {
+                id: blob2
+                width: 150; height: 150; radius: 75
+                color: root.pal.blob2 || root.pal.surface
+                opacity: 0.72
+                x: 65; y: 10
+                Behavior on color { ColorAnimation { duration: 900 } }
+                SequentialAnimation on x {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: -10; duration: 19000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 70; duration: 16000; easing.type: Easing.InOutSine }
+                }
+                SequentialAnimation on y {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: -30; duration: 16000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 25; duration: 20000; easing.type: Easing.InOutSine }
+                }
+            }
+
+            Rectangle {
+                id: blob3
+                width: 130; height: 130; radius: 65
+                color: root.pal.blob3 || root.pal.accentSoft
+                opacity: 0.65
+                x: 70; y: -35
+                Behavior on color { ColorAnimation { duration: 900 } }
+                SequentialAnimation on x {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: -20; duration: 21000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 80; duration: 18000; easing.type: Easing.InOutSine }
+                }
+            }
+
+            Rectangle {
+                id: blob4
+                width: 135; height: 135; radius: 67
+                color: root.pal.blob4 || root.pal.windowBg
+                opacity: 0.68
+                x: -25; y: 35
+                Behavior on color { ColorAnimation { duration: 900 } }
+                SequentialAnimation on x {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: 65; duration: 20000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: -25; duration: 17000; easing.type: Easing.InOutSine }
+                }
+                SequentialAnimation on y {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: -10; duration: 16000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 40; duration: 21000; easing.type: Easing.InOutSine }
+                }
+            }
+
+            Rectangle {
+                id: blob5
+                width: 115; height: 115; radius: 57
+                color: root.pal.blob5 || root.pal.accent
+                opacity: 0.55
+                x: 30; y: 15
+                Behavior on color { ColorAnimation { duration: 900 } }
+                SequentialAnimation on x {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: 95; duration: 14000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 5; duration: 16000; easing.type: Easing.InOutSine }
+                }
+                SequentialAnimation on y {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: 45; duration: 17000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: -15; duration: 15000; easing.type: Easing.InOutSine }
+                }
+            }
+
+            Rectangle {
+                id: blob6
+                width: 125; height: 125; radius: 62
+                color: root.pal.blob6 || root.pal.surface
+                opacity: 0.58
+                x: 10; y: 45
+                Behavior on color { ColorAnimation { duration: 900 } }
+                SequentialAnimation on x {
+                    loops: Animation.Infinite; running: true
+                    NumberAnimation { to: 80; duration: 22000; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: -15; duration: 19000; easing.type: Easing.InOutSine }
+                }
+            }
+        }
+
+        // Blur at low-res then upscale smoothly across the full window
         MultiEffect {
             anchors.fill: parent
-            source: ambientImg
+            source: lavaLowRes
             blurEnabled: true
             blur: 1.0
             blurMax: 64
-            opacity: bridge.currentCoverUrl !== "" ? 0.24 : 0.0
-            Behavior on opacity { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+            opacity: 0.90
+        }
+
+        // Balanced dark veil so lyrics & accent colors stay crisp and readable
+        Rectangle {
+            anchors.fill: parent
+            color: "#720A0D14"
         }
     }
 
@@ -577,9 +698,9 @@ ApplicationWindow {
                 height: 36
                 radius: 8
                 visible: bridge.isOnline
-                color: root.pal.controlBg
-                border.color: urlInput.activeFocus ? root.pal.accentBorder : root.pal.hairline
-                border.width: 1
+                color: "#330D1017"
+                border.color: root.pal.accentBorder
+                border.width: urlInput.activeFocus ? 1 : 0
 
                 Behavior on border.color { ColorAnimation { duration: 120 } }
 
@@ -620,16 +741,12 @@ ApplicationWindow {
                             urlInput.text = ""
                         }
                         background: Rectangle {
-                            radius: 7
-                            color: !parent.enabled
-                                ? root.pal.controlBg
-                                : (downloadBtn.hovered ? root.pal.accent : root.pal.accentSoft)
-                            border.color: parent.enabled ? root.pal.accentBorder : root.pal.hairline
-                            border.width: 1
-                            implicitHeight: 26
-                            implicitWidth: 94
-                            Behavior on color { ColorAnimation { duration: 120 } }
-                        }
+                        radius: 6
+                        color: downloadBtn.hovered ? root.pal.controlHover : "transparent"
+                        border.width: 0
+                        implicitHeight: 28
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
                         contentItem: Text {
                             text: parent.text
                             color: parent.enabled
@@ -648,9 +765,9 @@ ApplicationWindow {
                 Layout.preferredWidth: 230
                 height: 36
                 radius: 8
-                color: root.pal.controlBg
-                border.color: searchInput.activeFocus ? root.pal.accentBorder : root.pal.hairline
-                border.width: 1
+                color: "#330D1017"
+                border.color: root.pal.accentBorder
+                border.width: searchInput.activeFocus ? 1 : 0
 
                 Behavior on border.color { ColorAnimation { duration: 120 } }
 
@@ -679,24 +796,31 @@ ApplicationWindow {
             Button {
                 id: refreshBtn
                 text: "󰑓"
-                onClicked: bridge.refreshLibrary()
+                onClicked: bridge.smartRefresh()
                 background: Rectangle {
                     radius: 8
-                    color: refreshBtn.hovered ? root.pal.controlHover : root.pal.controlBg
-                    border.color: refreshBtn.hovered ? root.pal.rimLight : root.pal.hairline
-                    border.width: 1
-                    implicitWidth: 36
-                    implicitHeight: 36
+                    color: refreshBtn.hovered ? root.pal.controlHover : "transparent"
+                    border.width: 0
+                    implicitWidth: 34
+                    implicitHeight: 34
                     Behavior on color { ColorAnimation { duration: 120 } }
-                    Behavior on border.color { ColorAnimation { duration: 120 } }
                 }
                 contentItem: Text {
                     text: parent.text
-                    color: root.pal.textSecondary
                     font.pixelSize: 15
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                }
+                
+                    color: bridge.isRefreshing ? root.pal.accent : (refreshBtn.hovered ? root.pal.textPrimary : root.pal.textSecondary)
+                    RotationAnimation on rotation {
+                        from: 0
+                        to: 360
+                        duration: 900
+                        loops: Animation.Infinite
+                        running: bridge.isRefreshing
+                        alwaysRunToEnd: true
+                    }
+}
             }
         }
 
@@ -754,10 +878,9 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: root.nowPlayingOpen
-            radius: 10
-            color: root.pal.surface
-            border.color: root.pal.hairline
-            border.width: 1
+            radius: 0
+            color: "transparent"
+            border.width: 0
             clip: true
 
             Button {
@@ -922,9 +1045,8 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: 10
-                color: root.pal.surface
-                border.color: root.pal.hairline
-                border.width: 1
+                color: "#330D1017"
+                border.width: 0
 
                 Behavior on color { ColorAnimation { duration: 180 } }
 
@@ -945,9 +1067,8 @@ ApplicationWindow {
                             onClicked: bridge.showAllAlbums()
                             background: Rectangle {
                                 radius: 7
-                                color: backBtn.hovered ? root.pal.controlHover : root.pal.controlBg
-                                border.color: backBtn.hovered ? root.pal.rimLight : root.pal.hairline
-                                border.width: 1
+                                color: backBtn.hovered ? root.pal.controlHover : "transparent"
+                                border.width: 0
                                 implicitHeight: 28
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
@@ -990,25 +1111,31 @@ ApplicationWindow {
                                     { key: "recent", label: "Recent" }
                                 ]
 
-                                Rectangle {
+                                Item {
                                     readonly property bool active: bridge.albumSortMode === modelData.key
                                     height: 26
                                     width: sortLbl.implicitWidth + 14
-                                    radius: 6
-                                    color: active
-                                        ? root.pal.accentSoft
-                                        : (sortMouse.containsMouse ? root.pal.controlHover : "transparent")
-                                    border.color: active ? root.pal.accentBorder : root.pal.hairline
-                                    border.width: 1
-                                    Behavior on color { ColorAnimation { duration: 120 } }
 
                                     Label {
                                         id: sortLbl
                                         anchors.centerIn: parent
                                         text: modelData.label
-                                        color: active ? root.pal.accent : root.pal.textMuted
-                                        font.pixelSize: 11
+                                        color: active
+                                            ? root.pal.textPrimary
+                                            : (sortMouse.containsMouse ? root.pal.textSecondary : root.pal.textMuted)
+                                        font.pixelSize: 12
                                         font.weight: active ? Font.DemiBold : Font.Normal
+                                        Behavior on color { ColorAnimation { duration: 120 } }
+                                    }
+
+                                    Rectangle {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.bottom: parent.bottom
+                                        width: active ? sortLbl.implicitWidth : 0
+                                        height: 2
+                                        radius: 1
+                                        color: root.pal.accent
+                                        Behavior on width { NumberAnimation { duration: 140 } }
                                     }
 
                                     MouseArea {
@@ -1029,9 +1156,8 @@ ApplicationWindow {
                             onClicked: bridge.shuffleLibrary()
                             background: Rectangle {
                                 radius: 7
-                                color: shuffleAllBtn.hovered ? root.pal.accent : root.pal.accentSoft
-                                border.color: root.pal.accentBorder
-                                border.width: 1
+                                color: shuffleAllBtn.hovered ? root.pal.controlHover : "transparent"
+                                border.width: 0
                                 implicitHeight: 28
                                 Behavior on color { ColorAnimation { duration: 120 } }
                             }
@@ -1053,9 +1179,8 @@ ApplicationWindow {
                             onClicked: settingsModal.open()
                             background: Rectangle {
                                 radius: 7
-                                color: settingsBtn.hovered ? root.pal.controlHover : root.pal.controlBg
-                                border.color: settingsBtn.hovered ? root.pal.rimLight : root.pal.hairline
-                                border.width: 1
+                                color: settingsBtn.hovered ? root.pal.controlHover : "transparent"
+                                border.width: 0
                                 implicitWidth: 28
                                 implicitHeight: 28
                                 Behavior on color { ColorAnimation { duration: 120 } }
@@ -1091,12 +1216,10 @@ ApplicationWindow {
                             onClicked: libraryFolderDialog.open()
                             background: Rectangle {
                                 radius: 7
-                                color: folderButton.hovered ? root.pal.accentSoft : root.pal.controlBg
-                                border.color: folderButton.hovered ? root.pal.accentBorder : root.pal.hairline
-                                border.width: 1
+                                color: folderButton.hovered ? root.pal.controlHover : "transparent"
+                                border.width: 0
                                 implicitHeight: 28
                                 Behavior on color { ColorAnimation { duration: 120 } }
-                                Behavior on border.color { ColorAnimation { duration: 120 } }
                             }
                             contentItem: RowLayout {
                                 spacing: 6
@@ -1714,12 +1837,11 @@ ApplicationWindow {
                 id: lyricsPanel
                 Layout.preferredWidth: (root.lyricsOpen && bridge.hasLyrics) ? 330 : 0
                 Layout.fillHeight: true
-                radius: 10
-                color: root.pal.surface
-                border.color: root.pal.hairline
-                border.width: Layout.preferredWidth > 1 ? 1 : 0
                 opacity: (root.lyricsOpen && bridge.hasLyrics) ? 1.0 : 0.0
                 visible: Layout.preferredWidth > 1
+                radius: 10
+                color: "#330D1017"
+                border.width: 0
                 clip: true
 
                 Behavior on Layout.preferredWidth { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
@@ -1797,14 +1919,21 @@ ApplicationWindow {
             }
         }
 
-        // Bottom Playback Bar
+        // Bottom Playback Bar (minimal floating glass with subtle top hairline)
         Rectangle {
             Layout.fillWidth: true
             height: 76
             radius: 10
-            color: root.pal.surface
-            border.color: root.pal.hairline
-            border.width: 1
+            color: "#330D1017"
+            border.width: 0
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: root.pal.hairline
+            }
 
             Behavior on color { ColorAnimation { duration: 180 } }
 
@@ -2257,7 +2386,16 @@ ApplicationWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: bridge.toggleQueueView()
+                            onClicked: {
+                            if (root.nowPlayingOpen) {
+                                root.nowPlayingOpen = false
+                                if (bridge.viewMode !== "queue") {
+                                    bridge.toggleQueueView()
+                                }
+                            } else {
+                                bridge.toggleQueueView()
+                            }
+                        }
                         }
 
                         ToolTip {

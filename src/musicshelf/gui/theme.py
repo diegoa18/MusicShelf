@@ -29,6 +29,12 @@ class GlassPalette:
     text_secondary: str = "#D4D4D8"
     text_muted: str = "#A1A1AA"
     text_dim: str = "#6C7086"
+    blob1: str = "#2A3B55"
+    blob2: str = "#1E293B"
+    blob3: str = "#3B2F4A"
+    blob4: str = "#162030"
+    blob5: str = "#243B4A"
+    blob6: str = "#42273B"
 
 
 def _rgb_to_hex(r: int, g: int, b: int) -> str:
@@ -135,3 +141,65 @@ def build_palette_from_track(audio_path: Path | None) -> GlassPalette:
         text_muted="#A1A1AA",
         text_dim="#6C7086",
     )
+
+
+def extract_ambient_blobs(
+    track_path: Path | None,
+) -> tuple[str, str, str, str, str, str]:
+    """Extract 6 predominant + contrasting hex colors for the organic animated backdrop."""
+    default = ("#2E4A7D", "#1B2A4A", "#5C3A6B", "#1A3A4A", "#3D5A6C", "#4A2545")
+    if track_path is None:
+        return default
+    try:
+        import colorsys
+        from PIL import Image
+        from musicshelf.gui.covers import get_or_create_cover_file
+
+        cover = get_or_create_cover_file(track_path)
+        if cover is None or not cover.exists():
+            return default
+
+        with Image.open(cover) as img:
+            rgb = img.convert("RGB").resize((80, 80))
+            quantized = rgb.quantize(colors=12, method=Image.Quantize.MEDIANCUT)
+            palette = quantized.getpalette() or []
+            counts = sorted(quantized.getcolors() or [], reverse=True)
+
+        candidates: list[tuple[int, int, int]] = []
+        for _count, idx in counts:
+            base = idx * 3
+            if base + 2 >= len(palette):
+                continue
+            r, g, b = palette[base], palette[base + 1], palette[base + 2]
+            h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+            # Keep colors rich and clearly distinguishable without blinding highlights
+            l = max(0.18, min(0.58, l))
+            s = min(0.85, max(s * 1.25, 0.22 if s > 0.06 else s))
+            nr, ng, nb = colorsys.hls_to_rgb(h, l, s)
+            rgb_t = (int(nr * 255), int(ng * 255), int(nb * 255))
+            # Avoid near-duplicates so the 6 blobs create real tonal depth
+            if all(
+                abs(rgb_t[0] - c[0]) + abs(rgb_t[1] - c[1]) + abs(rgb_t[2] - c[2]) > 45
+                for c in candidates
+            ):
+                candidates.append(rgb_t)
+            if len(candidates) == 6:
+                break
+
+        hex_colors = [f"#{r:02X}{g:02X}{b:02X}" for r, g, b in candidates]
+        while len(hex_colors) < 6:
+            hex_colors.append(
+                hex_colors[len(hex_colors) % len(hex_colors)]
+                if hex_colors
+                else default[len(hex_colors)]
+            )
+        return (
+            hex_colors[0],
+            hex_colors[1],
+            hex_colors[2],
+            hex_colors[3],
+            hex_colors[4],
+            hex_colors[5],
+        )
+    except Exception:  # noqa: BLE001
+        return default

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import hashlib
 import json
 import random
+import re
 import socket
 import threading
 import urllib.error
@@ -22,7 +25,7 @@ from musicshelf.gui.covers import CoverImageProvider, get_or_create_cover_file
 from musicshelf.gui.lrc import LyricLine, active_line_index, load_lrc_file
 from musicshelf.gui.session import PlaybackSession, load_session, save_session
 from musicshelf.gui.scrobbler import ScrobbleConfig, ScrobbleManager
-from musicshelf.gui.theme import GlassPalette, build_palette_from_track
+from musicshelf.gui.theme import GlassPalette, build_palette_from_track, extract_ambient_blobs
 from musicshelf.library import LibraryIndex, LibraryTrack
 from musicshelf.pipeline import PipelineCallbacks, process_songs
 from musicshelf.providers import UrlType, get_provider
@@ -55,6 +58,163 @@ def _extract_audio_badge(audio_path: Path | None) -> str:
         return f"{ext} · {kbps} kbps"
 
     return ext
+
+
+
+
+def _extract_track_number(audio_path: Path, fallback: int | None = None) -> tuple[int, int]:
+    """Return (disc_number, track_number) supporting M4A (trkn), MP3 (TRCK), FLAC and filenames."""
+    disc = 1
+    track = fallback if (fallback and fallback > 0) else 0
+    try:
+        audio = mutagen.File(audio_path)
+        tags = getattr(audio, "tags", None)
+        if tags:
+            # MP4 / M4A
+            if "trkn" in tags and tags["trkn"]:
+                raw = tags["trkn"][0]
+                if isinstance(raw, tuple) and raw[0]:
+                    track = int(raw[0])
+            if "disk" in tags and tags["disk"]:
+                raw_d = tags["disk"][0]
+                if isinstance(raw_d, tuple) and raw_d[0]:
+                    disc = int(raw_d[0])
+            # FLAC / Vorbis / Opus
+            if track <= 0 and "tracknumber" in tags and tags["tracknumber"]:
+                m = re.match(r"(\d+)", str(tags["tracknumber"][0]).strip())
+                if m:
+                    track = int(m.group(1))
+            if "discnumber" in tags and tags["discnumber"]:
+                m = re.match(r"(\d+)", str(tags["discnumber"][0]).strip())
+                if m:
+                    disc = int(m.group(1))
+            # ID3 / MP3
+            if track <= 0 and "TRCK" in tags:
+                m = re.match(r"(\d+)", str(tags["TRCK"]).strip())
+                if m:
+                    track = int(m.group(1))
+            if "TPOS" in tags:
+                m = re.match(r"(\d+)", str(tags["TPOS"]).strip())
+                if m:
+                    disc = int(m.group(1))
+    except Exception:  # noqa: BLE001
+        pass
+
+    if track <= 0:
+        m = re.match(r"^(\d{1,3})[\s._-]+", audio_path.name)
+        if m:
+            track = int(m.group(1))
+
+    return (disc, track if track > 0 else 9999)
+
+
+
+def _get_track_order_path() -> Path:
+    import os
+
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
+    return base / "musicshelf" / "track_order.json"
+
+
+def _norm_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def _load_track_order_cache() -> dict[str, dict[str, int]]:
+    path = _get_track_order_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_track_order_cache(cache: dict[str, dict[str, int]]) -> None:
+    path = _get_track_order_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _fetch_itunes_album_order(artist: str, album: str) -> dict[str, int]:
+    """Query iTunes Search API for official track numbers of an album."""
+    term = f"{artist} {album}".strip()
+    if not term:
+        return {}
+    params = urllib.parse.urlencode(
+        {"term": term, "entity": "song", "limit": "50"}
+    )
+    url = f"https://itunes.apple.com/search?{params}"
+    req = urllib.request.Request(url, headers={"User-Agent": "MusicShelf/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return {}
+
+    target_album = _norm_key(album)
+    target_artist = _norm_key(artist)
+    mapping: dict[str, int] = {}
+    for item in payload.get("results", []):
+        if not isinstance(item, dict):
+            continue
+        col = _norm_key(str(item.get("collectionName", "")))
+        art = _norm_key(str(item.get("artistName", "")))
+        t_name = str(item.get("trackName", ""))
+        t_num = item.get("trackNumber")
+        d_num = item.get("discNumber") or 1
+        if not t_name or not isinstance(t_num, int) or t_num <= 0:
+            continue
+        # Match album name loosely (handles remastered suffixes) and artist
+        album_match = (
+            target_album in col or col in target_album
+            if (target_album and col)
+            else False
+        )
+        artist_match = (
+            target_artist in art or art in target_artist
+            if (target_artist and art)
+            else True
+        )
+        if album_match and artist_match:
+            key = _norm_key(t_name)
+            score = int(d_num) * 1000 + int(t_num)
+            if key not in mapping:
+                mapping[key] = score
+    return mapping
+
+
+class _SmartRefreshWorker(QObject):
+    finished = Signal(dict)
+
+    def __init__(
+        self,
+        albums: list[tuple[str, str]],
+        existing_cache: dict[str, dict[str, int]],
+    ) -> None:
+        super().__init__()
+        self._albums = albums
+        self._cache = dict(existing_cache)
+
+    @Slot()
+    def run(self) -> None:
+        updated = False
+        for artist, album in self._albums:
+            album_key = f"{_norm_key(artist)}::{_norm_key(album)}"
+            if album_key in self._cache and self._cache[album_key]:
+                continue
+            found = _fetch_itunes_album_order(artist, album)
+            if found:
+                self._cache[album_key] = found
+                updated = True
+        if updated:
+            _save_track_order_cache(self._cache)
+        self.finished.emit(self._cache)
 
 
 class _DownloadWorker(QObject):
@@ -183,6 +343,7 @@ class MusicShelfBridge(QObject):
     queueChanged = Signal()
     connectivityChanged = Signal()
     scrobbleChanged = Signal()
+    refreshingChanged = Signal()
     _connectivityResult = Signal(bool)
 
     def __init__(
@@ -196,6 +357,10 @@ class MusicShelfBridge(QObject):
         self._index = LibraryIndex()
 
         self._all_tracks: list[LibraryTrack] = []
+        self._track_order_cache: dict[str, dict[str, int]] = _load_track_order_cache()
+        self._is_refreshing = False
+        self._refresh_thread: QThread | None = None
+        self._refresh_worker: _SmartRefreshWorker | None = None
         self._albums: list[dict[str, Any]] = []
         self._queue: list[LibraryTrack] = []
         self._current_track: LibraryTrack | None = None
@@ -265,7 +430,7 @@ class MusicShelfBridge(QObject):
             "title": t.title,
             "artist": t.artist,
             "album": t.album,
-            "trackNumber": t.track_number or 0,
+            "trackNumber": (self._resolved_track_order(t)[1] if self._resolved_track_order(t)[1] < 9999 else (idx + 1)),
             "year": t.year or 0,
             "duration": t.duration or 0,
             "hasLyrics": t.lrc_path is not None,
@@ -276,12 +441,33 @@ class MusicShelfBridge(QObject):
         random.shuffle(tail)
         return tail
 
+    def _resolved_track_order(self, track: LibraryTrack) -> tuple[int, int]:
+        album_key = f"{_norm_key(track.artist)}::{_norm_key(track.album)}"
+        cached = self._track_order_cache.get(album_key)
+        if cached:
+            t_key = _norm_key(track.title)
+            if t_key in cached:
+                val = cached[t_key]
+                return (val // 1000, val % 1000)
+            for k, val in cached.items():
+                if k and (k in t_key or t_key in k):
+                    return (val // 1000, val % 1000)
+        return _extract_track_number(track.path, track.track_number)
+
     def _get_album_tracks(self, album: str, artist: str) -> list[LibraryTrack]:
-        return [
+        items = [
             t
             for t in self._all_tracks
             if t.album == album and (not artist or t.artist == artist)
         ]
+        items.sort(
+            key=lambda t: (
+                self._resolved_track_order(t),
+                t.path.name.lower(),
+                t.title.lower(),
+            )
+        )
+        return items
 
     def _rebuild_albums_and_views(self) -> None:
         grouped: dict[tuple[str, str], list[LibraryTrack]] = {}
@@ -387,6 +573,12 @@ class MusicShelfBridge(QObject):
             "textSecondary": self._palette.text_secondary,
             "textMuted": self._palette.text_muted,
             "textDim": self._palette.text_dim,
+            "blob1": self._palette.blob1,
+            "blob2": self._palette.blob2,
+            "blob3": self._palette.blob3,
+            "blob4": self._palette.blob4,
+            "blob5": self._palette.blob5,
+            "blob6": self._palette.blob6,
         }
 
     # --- Library & Navigation ---
@@ -472,6 +664,44 @@ class MusicShelfBridge(QObject):
                 pass
         self._all_tracks = self._index.list_tracks()
         self._rebuild_albums_and_views()
+        self.tracksChanged.emit()
+        self.viewChanged.emit()
+
+    @Property(bool, notify=refreshingChanged)
+    def isRefreshing(self) -> bool:
+        return self._is_refreshing
+
+    @Slot()
+    def smartRefresh(self) -> None:
+        if self._is_refreshing:
+            return
+        self.refreshLibrary()
+        if not self._is_online or not self._all_tracks:
+            return
+
+        unique_albums = sorted({(t.artist, t.album) for t in self._all_tracks})
+        self._is_refreshing = True
+        self.refreshingChanged.emit()
+
+        thread = QThread(self)
+        worker = _SmartRefreshWorker(unique_albums, self._track_order_cache)
+        worker.moveToThread(thread)
+
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_smart_refresh_done)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+
+        self._refresh_thread = thread
+        self._refresh_worker = worker
+        thread.start()
+
+    def _on_smart_refresh_done(self, updated_cache: dict[str, dict[str, int]]) -> None:
+        self._track_order_cache = updated_cache
+        self._is_refreshing = False
+        self._rebuild_albums_and_views()
+        self.refreshingChanged.emit()
         self.tracksChanged.emit()
         self.viewChanged.emit()
 
@@ -763,6 +993,8 @@ class MusicShelfBridge(QObject):
         self._lyric_lines = load_lrc_file(target_track.lrc_path)
         self._active_lyric_index = active_line_index(self._lyric_lines, session.position_ms)
         self._palette = build_palette_from_track(target_track.path)
+        b1, b2, b3, b4, b5, b6 = extract_ambient_blobs(target_track.path)
+        self._palette = replace(self._palette, blob1=b1, blob2=b2, blob3=b3, blob4=b4, blob5=b5, blob6=b6)
         self._pending_seek_ms = session.position_ms
 
         self._player.setSource(QUrl.fromLocalFile(str(target_track.path)))
@@ -790,6 +1022,8 @@ class MusicShelfBridge(QObject):
         self.lyricsChanged.emit()
 
         self._palette = build_palette_from_track(track.path)
+        b1, b2, b3, b4, b5, b6 = extract_ambient_blobs(track.path)
+        self._palette = replace(self._palette, blob1=b1, blob2=b2, blob3=b3, blob4=b4, blob5=b5, blob6=b6)
         self.themeChanged.emit()
 
         self._player.setSource(QUrl.fromLocalFile(str(track.path)))
