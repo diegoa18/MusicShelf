@@ -15,6 +15,7 @@ def main() -> None:
         ) from exc
 
     from musicshelf.gui.bridge import MusicShelfBridge
+    from musicshelf.gui.mpris import MprisController
     from musicshelf.gui.covers import CoverImageProvider
 
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
@@ -28,6 +29,8 @@ def main() -> None:
     engine.addImageProvider("covers", cover_provider)
 
     bridge = MusicShelfBridge(cover_provider=cover_provider)
+    app.aboutToQuit.connect(bridge.saveSession)
+    _mpris = MprisController(bridge, parent=app)
     engine.rootContext().setContextProperty("bridge", bridge)
 
     qml_path = Path(__file__).parent / "qml" / "Main.qml"

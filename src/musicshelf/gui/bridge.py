@@ -683,6 +683,14 @@ class MusicShelfBridge(QObject):
             return self._cover_url_for_track(self._current_track)
         return ""
 
+    @Property(str, notify=playbackChanged)
+    def currentCoverFileUri(self) -> str:
+        if self._current_track is not None:
+            cached = get_or_create_cover_file(self._current_track.path)
+            if cached is not None and cached.exists():
+                return cached.as_uri()
+        return ""
+
     @Property(int, notify=positionChanged)
     def positionMs(self) -> int:
         return int(self._player.position())
@@ -701,6 +709,12 @@ class MusicShelfBridge(QObject):
         idx = order.index(self._repeat_mode) if self._repeat_mode in order else 0
         self._repeat_mode = order[(idx + 1) % len(order)]
         self.playbackChanged.emit()
+
+    @Slot(str)
+    def setRepeatMode(self, mode: str) -> None:
+        if mode in {"off", "queue", "track"} and self._repeat_mode != mode:
+            self._repeat_mode = mode
+            self.playbackChanged.emit()
 
     @Slot()
     def saveSession(self) -> None:
