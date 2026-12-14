@@ -829,9 +829,8 @@ ApplicationWindow {
             Layout.fillWidth: true
             height: 30
             radius: 8
-            color: root.pal.surface
-            border.color: root.pal.hairline
-            border.width: 1
+            color: "#330D1017"
+            border.width: 0
             visible: bridge.downloadStatus.length > 0
 
             RowLayout {
@@ -842,7 +841,6 @@ ApplicationWindow {
 
                 Label {
                     text: bridge.downloadStatus
-                    color: root.pal.textSecondary
                     font.pixelSize: 12
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -857,7 +855,6 @@ ApplicationWindow {
                     background: Rectangle {
                         implicitHeight: 6
                         radius: 3
-                        color: root.pal.hairline
                     }
                     contentItem: Item {
                         implicitHeight: 6
@@ -865,7 +862,6 @@ ApplicationWindow {
                             width: parent.width * parent.parent.visualPosition
                             height: parent.height
                             radius: 3
-                            color: root.pal.accent
                         }
                     }
                 }
