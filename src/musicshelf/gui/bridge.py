@@ -21,6 +21,7 @@ from musicshelf.exceptions import MusicShelfError
 from musicshelf.gui.covers import CoverImageProvider, get_or_create_cover_file
 from musicshelf.gui.lrc import LyricLine, active_line_index, load_lrc_file
 from musicshelf.gui.session import PlaybackSession, load_session, save_session
+from musicshelf.gui.scrobbler import ScrobbleConfig, ScrobbleManager
 from musicshelf.gui.theme import GlassPalette, build_palette_from_track
 from musicshelf.library import LibraryIndex, LibraryTrack
 from musicshelf.pipeline import PipelineCallbacks, process_songs
@@ -181,6 +182,7 @@ class MusicShelfBridge(QObject):
     viewChanged = Signal()
     queueChanged = Signal()
     connectivityChanged = Signal()
+    scrobbleChanged = Signal()
     _connectivityResult = Signal(bool)
 
     def __init__(
@@ -220,6 +222,8 @@ class MusicShelfBridge(QObject):
         self._active_lyric_index = -1
 
         self._is_online = True
+        self._scrobbler = ScrobbleManager()
+        self._track_scrobbled = False
         self._fetching_lyrics = False
         self._lyrics_thread: QThread | None = None
         self._lyrics_worker: _LyricsFetchWorker | None = None
@@ -779,6 +783,7 @@ class MusicShelfBridge(QObject):
 
     def _start_track(self, track: LibraryTrack) -> None:
         self._current_track = track
+        self._track_scrobbled = False
         self._current_audio_badge = _extract_audio_badge(track.path)
         self._lyric_lines = load_lrc_file(track.lrc_path)
         self._active_lyric_index = -1
@@ -877,6 +882,29 @@ class MusicShelfBridge(QObject):
             self._active_lyric_index = new_idx
             self.lyricsChanged.emit()
 
+        if (
+            not self._track_scrobbled
+            and self._current_track is not None
+            and self.isPlaying
+        ):
+            dur_ms = int(self._player.duration())
+            if dur_ms >= 30000:
+                threshold_ms = min(dur_ms // 2, 240000)
+                if pos_ms >= threshold_ms:
+                    self._track_scrobbled = True
+                    enqueued = self._scrobbler.enqueue(
+                        self._current_track.artist,
+                        self._current_track.title,
+                        self._current_track.album,
+                        dur_ms // 1000,
+                    )
+                    if enqueued:
+                        self.scrobbleChanged.emit()
+                        self._scrobbler.flush_async(
+                            self._is_online,
+                            on_done=lambda: self.scrobbleChanged.emit(),
+                        )
+
     def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
         if (
             self._pending_seek_ms is not None
@@ -953,6 +981,54 @@ class MusicShelfBridge(QObject):
         if self._is_online != online:
             self._is_online = online
             self.connectivityChanged.emit()
+        if online:
+            self._scrobbler.flush_async(
+                True, on_done=lambda: self.scrobbleChanged.emit()
+            )
+
+    # --- Scrobbling Settings ---
+
+    @Property("QVariantMap", notify=scrobbleChanged)
+    def scrobbleSettings(self) -> dict[str, Any]:
+        c = self._scrobbler.config
+        return {
+            "listenbrainzEnabled": c.listenbrainz_enabled,
+            "listenbrainzToken": c.listenbrainz_token,
+            "lastfmEnabled": c.lastfm_enabled,
+            "lastfmApiKey": c.lastfm_api_key,
+            "lastfmApiSecret": c.lastfm_api_secret,
+            "lastfmSessionKey": c.lastfm_session_key,
+            "pendingCount": self._scrobbler.pending_count(),
+        }
+
+    @Slot(bool, str, bool, str, str, str)
+    def saveScrobbleSettings(
+        self,
+        lb_enabled: bool,
+        lb_token: str,
+        lfm_enabled: bool,
+        lfm_api_key: str,
+        lfm_api_secret: str,
+        lfm_session_key: str,
+    ) -> None:
+        self._scrobbler.update_config(
+            ScrobbleConfig(
+                listenbrainz_enabled=lb_enabled,
+                listenbrainz_token=lb_token,
+                lastfm_enabled=lfm_enabled,
+                lastfm_api_key=lfm_api_key,
+                lastfm_api_secret=lfm_api_secret,
+                lastfm_session_key=lfm_session_key,
+            )
+        )
+        self.scrobbleChanged.emit()
+        self.syncScrobblesNow()
+
+    @Slot()
+    def syncScrobblesNow(self) -> None:
+        self._scrobbler.flush_async(
+            self._is_online, on_done=lambda: self.scrobbleChanged.emit()
+        )
 
     @Property(bool, notify=lyricsChanged)
     def isFetchingLyrics(self) -> bool:

@@ -210,6 +210,235 @@ ApplicationWindow {
         onAccepted: bridge.setLibraryDirectory(selectedFolder)
     }
 
+    // Settings & Scrobbling Modal (Liquid Glass)
+    Popup {
+        id: settingsModal
+        anchors.centerIn: Overlay.overlay
+        width: 440
+        modal: true
+        focus: true
+        padding: 20
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        onAboutToShow: {
+            var s = bridge.scrobbleSettings
+            lbCheck.checked = Boolean(s.listenbrainzEnabled)
+            lbTokenField.text = s.listenbrainzToken || ""
+            lfmCheck.checked = Boolean(s.lastfmEnabled)
+            lfmKeyField.text = s.lastfmApiKey || ""
+            lfmSecretField.text = s.lastfmApiSecret || ""
+            lfmSessionField.text = s.lastfmSessionKey || ""
+        }
+
+        background: Rectangle {
+            radius: 12
+            color: root.pal.windowBg
+            border.color: root.pal.rimLight
+            border.width: 1
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Label {
+                    text: "Scrobbling Settings"
+                    color: root.pal.textPrimary
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+
+                Label {
+                    text: bridge.isOnline ? "Online" : "Offline"
+                    color: bridge.isOnline ? root.pal.accent : root.pal.textDim
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: root.pal.hairline
+            }
+
+            // ListenBrainz Section
+            CheckBox {
+                id: lbCheck
+                text: "Enable ListenBrainz"
+                contentItem: Text {
+                    text: lbCheck.text
+                    color: root.pal.textPrimary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    leftPadding: lbCheck.indicator.width + 8
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            TextField {
+                id: lbTokenField
+                Layout.fillWidth: true
+                enabled: lbCheck.checked
+                echoMode: TextInput.Password
+                placeholderText: "ListenBrainz User Token"
+                color: root.pal.textPrimary
+                placeholderTextColor: root.pal.textDim
+                font.pixelSize: 12
+                background: Rectangle {
+                    radius: 7
+                    color: root.pal.controlBg
+                    border.color: lbTokenField.activeFocus ? root.pal.accentBorder : root.pal.hairline
+                    border.width: 1
+                    implicitHeight: 34
+                }
+            }
+
+            // Last.fm Section
+            CheckBox {
+                id: lfmCheck
+                text: "Enable Last.fm"
+                contentItem: Text {
+                    text: lfmCheck.text
+                    color: root.pal.textPrimary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    leftPadding: lfmCheck.indicator.width + 8
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            TextField {
+                id: lfmKeyField
+                Layout.fillWidth: true
+                enabled: lfmCheck.checked
+                placeholderText: "Last.fm API Key"
+                color: root.pal.textPrimary
+                placeholderTextColor: root.pal.textDim
+                font.pixelSize: 12
+                background: Rectangle {
+                    radius: 7
+                    color: root.pal.controlBg
+                    border.color: lfmKeyField.activeFocus ? root.pal.accentBorder : root.pal.hairline
+                    border.width: 1
+                    implicitHeight: 34
+                }
+            }
+
+            TextField {
+                id: lfmSecretField
+                Layout.fillWidth: true
+                enabled: lfmCheck.checked
+                echoMode: TextInput.Password
+                placeholderText: "Last.fm API Secret"
+                color: root.pal.textPrimary
+                placeholderTextColor: root.pal.textDim
+                font.pixelSize: 12
+                background: Rectangle {
+                    radius: 7
+                    color: root.pal.controlBg
+                    border.color: lfmSecretField.activeFocus ? root.pal.accentBorder : root.pal.hairline
+                    border.width: 1
+                    implicitHeight: 34
+                }
+            }
+
+            TextField {
+                id: lfmSessionField
+                Layout.fillWidth: true
+                enabled: lfmCheck.checked
+                echoMode: TextInput.Password
+                placeholderText: "Last.fm Session Key"
+                color: root.pal.textPrimary
+                placeholderTextColor: root.pal.textDim
+                font.pixelSize: 12
+                background: Rectangle {
+                    radius: 7
+                    color: root.pal.controlBg
+                    border.color: lfmSessionField.activeFocus ? root.pal.accentBorder : root.pal.hairline
+                    border.width: 1
+                    implicitHeight: 34
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: root.pal.hairline
+            }
+
+            // Footer: Offline cache count + Sync + Save
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Label {
+                    text: "Offline cache: " + (bridge.scrobbleSettings.pendingCount || 0)
+                    color: root.pal.textMuted
+                    font.pixelSize: 11
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    id: syncScrobbleBtn
+                    text: "Sync now"
+                    enabled: bridge.isOnline && (bridge.scrobbleSettings.pendingCount || 0) > 0
+                    onClicked: bridge.syncScrobblesNow()
+                    background: Rectangle {
+                        radius: 7
+                        color: syncScrobbleBtn.hovered ? root.pal.controlHover : root.pal.controlBg
+                        border.color: root.pal.hairline
+                        border.width: 1
+                        implicitHeight: 30
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: syncScrobbleBtn.enabled ? root.pal.textPrimary : root.pal.textDim
+                        font.pixelSize: 11
+                        leftPadding: 10
+                        rightPadding: 10
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                Button {
+                    id: saveScrobbleBtn
+                    text: "Save"
+                    onClicked: {
+                        bridge.saveScrobbleSettings(
+                            lbCheck.checked,
+                            lbTokenField.text,
+                            lfmCheck.checked,
+                            lfmKeyField.text,
+                            lfmSecretField.text,
+                            lfmSessionField.text
+                        )
+                        settingsModal.close()
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: saveScrobbleBtn.hovered ? root.pal.accent : root.pal.accentSoft
+                        border.color: root.pal.accentBorder
+                        border.width: 1
+                        implicitHeight: 30
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: saveScrobbleBtn.hovered ? root.pal.accentText : root.pal.textPrimary
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        leftPadding: 14
+                        rightPadding: 14
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
     property real lastVolume: 0.85
 
     // Keyboard & Media Controls
@@ -815,6 +1044,45 @@ ApplicationWindow {
                                 rightPadding: 10
                                 verticalAlignment: Text.AlignVCenter
                                 Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                        }
+
+                        Button {
+                            id: settingsBtn
+                            text: "󰒓"
+                            onClicked: settingsModal.open()
+                            background: Rectangle {
+                                radius: 7
+                                color: settingsBtn.hovered ? root.pal.controlHover : root.pal.controlBg
+                                border.color: settingsBtn.hovered ? root.pal.rimLight : root.pal.hairline
+                                border.width: 1
+                                implicitWidth: 28
+                                implicitHeight: 28
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: settingsBtn.hovered ? root.pal.accent : root.pal.textSecondary
+                                font.pixelSize: 14
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            ToolTip {
+                                id: settingsToolTip
+                                visible: settingsBtn.hovered
+                                delay: 250
+                                text: "Scrobbling & Settings"
+                                background: Rectangle {
+                                    radius: 6
+                                    color: root.pal.windowBg
+                                    border.color: root.pal.rimLight
+                                    border.width: 1
+                                }
+                                contentItem: Text {
+                                    text: settingsToolTip.text
+                                    color: root.pal.textPrimary
+                                    font.pixelSize: 11
+                                }
                             }
                         }
 
