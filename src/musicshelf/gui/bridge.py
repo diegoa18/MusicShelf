@@ -18,11 +18,18 @@ from typing import Any
 import mutagen
 from PySide6.QtCore import Property, QObject, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
 from musicshelf.config import MusicShelfConfig, load_config, save_config
 from musicshelf.exceptions import MusicShelfError
 from musicshelf.gui.covers import CoverImageProvider, get_or_create_cover_file
+from musicshelf.gui.equalizer import (
+    EQ_LABELS,
+    EQ_PRESETS,
+    EqualizerState,
+    load_eq_state,
+    save_eq_state,
+)
+from musicshelf.gui.player import AudioPlayer
 from musicshelf.gui.lrc import LyricLine, active_line_index, load_lrc_file
 from musicshelf.gui.session import PlaybackSession, load_session, save_session
 from musicshelf.gui.scrobbler import ScrobbleConfig, ScrobbleManager
@@ -329,6 +336,7 @@ class MusicShelfBridge(QObject):
     connectivityChanged = Signal()
     scrobbleChanged = Signal()
     refreshingChanged = Signal()
+    eqChanged = Signal()
     _connectivityResult = Signal(bool)
 
     def __init__(
@@ -384,15 +392,20 @@ class MusicShelfBridge(QObject):
         self._worker_thread: QThread | None = None
         self._worker: _DownloadWorker | None = None
 
-        self._audio_output = QAudioOutput(self)
-        self._audio_output.setVolume(0.85)
-        self._player = QMediaPlayer(self)
-        self._player.setAudioOutput(self._audio_output)
+        self._eq_state: EqualizerState = load_eq_state()
+        self._eq_save_timer = QTimer(self)
+        self._eq_save_timer.setSingleShot(True)
+        self._eq_save_timer.setInterval(250)
+        self._eq_save_timer.timeout.connect(lambda: save_eq_state(self._eq_state))
+        self._player = AudioPlayer(self)
+        self._player.set_volume(0.85)
+        self._player.apply_equalizer(self._eq_state)
 
         self._player.playbackStateChanged.connect(self._on_playback_state_changed)
         self._player.positionChanged.connect(self._on_position_changed)
         self._player.durationChanged.connect(lambda _: self.positionChanged.emit())
-        self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+        self._player.mediaLoaded.connect(self._on_media_loaded)
+        self._player.endOfMedia.connect(self._on_end_of_media)
 
         self.refreshLibrary()
         self._restore_session()
@@ -867,7 +880,7 @@ class MusicShelfBridge(QObject):
 
     @Property(bool, notify=playbackChanged)
     def isPlaying(self) -> bool:
-        return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        return self._player.is_playing
 
     @Property(str, notify=playbackChanged)
     def currentTrackPath(self) -> str:
@@ -913,11 +926,11 @@ class MusicShelfBridge(QObject):
 
     @Property(int, notify=positionChanged)
     def positionMs(self) -> int:
-        return int(self._player.position())
+        return self._player.position_ms
 
     @Property(int, notify=positionChanged)
     def durationMs(self) -> int:
-        return max(int(self._player.duration()), 0)
+        return self._player.duration_ms
 
     @Property(str, notify=playbackChanged)
     def repeatMode(self) -> str:
@@ -940,17 +953,18 @@ class MusicShelfBridge(QObject):
     def saveSession(self) -> None:
         session = PlaybackSession(
             track_path=str(self._current_track.path) if self._current_track else "",
-            position_ms=int(self._player.position()),
-            volume=float(self._audio_output.volume()),
+            position_ms=self._player.position_ms,
+            volume=self._player.volume,
             repeat_mode=self._repeat_mode,
             queue_paths=[str(t.path) for t in self._queue],
             queue_index=self._current_queue_index,
         )
         save_session(session)
+        self._player.shutdown()
 
     def _restore_session(self) -> None:
         session = load_session()
-        self._audio_output.setVolume(session.volume)
+        self._player.set_volume(session.volume)
         self._repeat_mode = session.repeat_mode
 
         by_path = {str(t.path): t for t in self._all_tracks}
@@ -983,7 +997,7 @@ class MusicShelfBridge(QObject):
         self._palette = replace(self._palette, blob1=b1, blob2=b2, blob3=b3, blob4=b4, blob5=b5, blob6=b6)
         self._pending_seek_ms = session.position_ms
 
-        self._player.setSource(QUrl.fromLocalFile(str(target_track.path)))
+        self._player.set_source(target_track.path, autoplay=False)
         self.lyricsChanged.emit()
         self.themeChanged.emit()
         self.queueChanged.emit()
@@ -991,12 +1005,12 @@ class MusicShelfBridge(QObject):
 
     @Property(float, notify=playbackChanged)
     def volume(self) -> float:
-        return float(self._audio_output.volume())
+        return self._player.volume
 
     @Slot(float)
     def setVolume(self, value: float) -> None:
         clamped = max(0.0, min(1.0, float(value)))
-        self._audio_output.setVolume(clamped)
+        self._player.set_volume(clamped)
         self.playbackChanged.emit()
 
     def _start_track(self, track: LibraryTrack) -> None:
@@ -1012,8 +1026,7 @@ class MusicShelfBridge(QObject):
         self._palette = replace(self._palette, blob1=b1, blob2=b2, blob3=b3, blob4=b4, blob5=b5, blob6=b6)
         self.themeChanged.emit()
 
-        self._player.setSource(QUrl.fromLocalFile(str(track.path)))
-        self._player.play()
+        self._player.set_source(track.path, autoplay=True)
         self.playbackChanged.emit()
 
     @Slot(str, str)
@@ -1081,7 +1094,7 @@ class MusicShelfBridge(QObject):
     def previousTrack(self) -> None:
         if self._current_track is None:
             return
-        if self._player.position() > 5000 or self._current_queue_index <= 0:
+        if self._player.position_ms > 5000 or self._current_queue_index <= 0:
             self.seek(0)
             return
         self._current_queue_index -= 1
@@ -1090,9 +1103,9 @@ class MusicShelfBridge(QObject):
 
     @Slot(int)
     def seek(self, position_ms: int) -> None:
-        self._player.setPosition(max(0, int(position_ms)))
+        self._player.seek(position_ms)
 
-    def _on_playback_state_changed(self, _state: object) -> None:
+    def _on_playback_state_changed(self) -> None:
         self.playbackChanged.emit()
 
     def _on_position_changed(self, pos_ms: int) -> None:
@@ -1107,7 +1120,7 @@ class MusicShelfBridge(QObject):
             and self._current_track is not None
             and self.isPlaying
         ):
-            dur_ms = int(self._player.duration())
+            dur_ms = self._player.duration_ms
             if dur_ms >= 30000:
                 threshold_ms = min(dur_ms // 2, 240000)
                 if pos_ms >= threshold_ms:
@@ -1125,37 +1138,110 @@ class MusicShelfBridge(QObject):
                             on_done=lambda: self.scrobbleChanged.emit(),
                         )
 
-    def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
-        if (
-            self._pending_seek_ms is not None
-            and status
-            in (
-                QMediaPlayer.MediaStatus.LoadedMedia,
-                QMediaPlayer.MediaStatus.BufferedMedia,
-            )
-        ):
+    def _on_media_loaded(self) -> None:
+        if self._pending_seek_ms is not None:
             seek_ms = self._pending_seek_ms
             self._pending_seek_ms = None
             if seek_ms > 0:
-                self._player.setPosition(seek_ms)
+                self._player.seek(seek_ms)
                 self.positionChanged.emit()
-            return
 
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
-            if self._repeat_mode == "track":
-                self.seek(0)
-                self._player.play()
-                return
-            if (
-                self._repeat_mode == "queue"
-                and self._queue
-                and self._current_queue_index + 1 >= len(self._queue)
-            ):
-                self._current_queue_index = 0
-                self._start_track(self._queue[0])
-                self.queueChanged.emit()
-                return
-            self.nextTrack()
+    def _on_end_of_media(self) -> None:
+        if self._repeat_mode == "track":
+            if self._current_track is not None:
+                self._player.set_source(self._current_track.path, autoplay=True)
+            return
+        if (
+            self._repeat_mode == "queue"
+            and self._queue
+            and self._current_queue_index + 1 >= len(self._queue)
+        ):
+            self._current_queue_index = 0
+            self._start_track(self._queue[0])
+            self.queueChanged.emit()
+            return
+        self.nextTrack()
+
+    # --- Equalizer (10-band real-time DSP via libmpv) ---
+
+    @Property(bool, constant=True)
+    def eqSupported(self) -> bool:
+        return self._player.eq_supported
+
+    @Property(bool, notify=eqChanged)
+    def eqEnabled(self) -> bool:
+        return self._eq_state.enabled
+
+    @Property(str, notify=eqChanged)
+    def eqPreset(self) -> str:
+        return self._eq_state.preset
+
+    @Property(float, notify=eqChanged)
+    def eqPreamp(self) -> float:
+        return self._eq_state.preamp_db
+
+    @Property(list, notify=eqChanged)
+    def eqGains(self) -> list[float]:
+        return list(self._eq_state.gains)
+
+    @Property(list, constant=True)
+    def eqBandLabels(self) -> list[str]:
+        return list(EQ_LABELS)
+
+    @Property(list, constant=True)
+    def eqPresets(self) -> list[str]:
+        return list(EQ_PRESETS.keys())
+
+    def _commit_eq(self) -> None:
+        self._player.apply_equalizer(self._eq_state)
+        self._eq_save_timer.start()
+        self.eqChanged.emit()
+
+    @Slot(bool)
+    def setEqEnabled(self, enabled: bool) -> None:
+        if self._eq_state.enabled == bool(enabled):
+            return
+        self._eq_state.enabled = bool(enabled)
+        self._commit_eq()
+
+    @Slot(int, float)
+    def setEqBand(self, index: int, gain_db: float) -> None:
+        if not (0 <= index < len(self._eq_state.gains)):
+            return
+        clamped = round(max(-12.0, min(12.0, float(gain_db))), 1)
+        if self._eq_state.gains[index] == clamped:
+            return
+        self._eq_state.gains[index] = clamped
+        self._eq_state.preset = "Custom"
+        if not self._eq_state.enabled:
+            self._eq_state.enabled = True
+        self._commit_eq()
+
+    @Slot(float)
+    def setEqPreamp(self, preamp_db: float) -> None:
+        clamped = round(max(-12.0, min(12.0, float(preamp_db))), 1)
+        if self._eq_state.preamp_db == clamped:
+            return
+        self._eq_state.preamp_db = clamped
+        self._commit_eq()
+
+    @Slot(str)
+    def applyEqPreset(self, name: str) -> None:
+        gains = EQ_PRESETS.get(name)
+        if gains is None:
+            return
+        self._eq_state.gains = list(gains)
+        self._eq_state.preset = name
+        if name != "Flat":
+            self._eq_state.enabled = True
+        self._commit_eq()
+
+    @Slot()
+    def resetEq(self) -> None:
+        self._eq_state.gains = [0.0] * len(self._eq_state.gains)
+        self._eq_state.preamp_db = 0.0
+        self._eq_state.preset = "Flat"
+        self._commit_eq()
 
     # --- Synced Lyrics ---
 
@@ -1288,7 +1374,7 @@ class MusicShelfBridge(QObject):
             if self._current_track is not None and str(self._current_track.path) == track_path:
                 self._lyric_lines = load_lrc_file(lrc_file)
                 self._active_lyric_index = active_line_index(
-                    self._lyric_lines, int(self._player.position())
+                    self._lyric_lines, self._player.position_ms
                 )
             self.refreshLibrary()
         self.lyricsChanged.emit()

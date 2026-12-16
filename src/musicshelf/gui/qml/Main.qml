@@ -439,6 +439,459 @@ ApplicationWindow {
         }
     }
 
+
+    // 10-Band Equalizer — Real Frosted Glass Popover + Live Frequency Curve
+    Popup {
+        id: eqPopup
+        x: Math.max(16, root.width - width - 16)
+        y: Math.max(16, root.height - height - 96)
+        width: 476
+        padding: 16
+        modal: false
+        focus: true
+        transformOrigin: Item.BottomRight
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 170; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: 170; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 130; easing.type: Easing.InCubic }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.96; duration: 130; easing.type: Easing.InCubic }
+            }
+        }
+
+        // True frosted-glass background blurring whatever is behind the popover
+        background: Item {
+            id: eqGlassBg
+
+            ShaderEffectSource {
+                id: eqBackdropSrc
+                anchors.fill: parent
+                sourceItem: appContentRoot
+                sourceRect: Qt.rect(eqPopup.x, eqPopup.y, eqPopup.width, eqPopup.height)
+                live: eqPopup.visible
+                hideSource: false
+                visible: false
+            }
+
+            Item {
+                id: eqGlassMask
+                anchors.fill: parent
+                layer.enabled: true
+                visible: false
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 14
+                    color: "#FFFFFF"
+                }
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                source: eqBackdropSrc
+                blurEnabled: true
+                blur: 1.0
+                blurMax: 64
+                autoPaddingEnabled: false
+                maskEnabled: true
+                maskSource: eqGlassMask
+            }
+
+            // Soft frosted tint + hairline specular rim
+            Rectangle {
+                anchors.fill: parent
+                radius: 14
+                color: "#590D1017"
+                border.color: "#22FFFFFF"
+                border.width: 1
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            // Header: Title + Active Preset + Reset + Minimal Pill Switch
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                Label {
+                    text: "Equalizer"
+                    color: root.pal.textPrimary
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+
+                Label {
+                    text: bridge.eqSupported ? bridge.eqPreset : "Install libmpv2 to enable"
+                    color: (bridge.eqSupported && bridge.eqEnabled) ? root.pal.accent : root.pal.textDim
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    Layout.fillWidth: true
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                }
+
+                // Clean text-only Reset button
+                Item {
+                    visible: bridge.eqSupported
+                    implicitWidth: resetLbl.implicitWidth + 12
+                    implicitHeight: 24
+
+                    Label {
+                        id: resetLbl
+                        anchors.centerIn: parent
+                        text: "Reset"
+                        color: resetMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted
+                        font.pixelSize: 11
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+
+                    MouseArea {
+                        id: resetMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: bridge.resetEq()
+                    }
+                }
+
+                // Minimalist Glass Pill Toggle (On / Off)
+                Item {
+                    id: eqSwitch
+                    implicitWidth: 38
+                    implicitHeight: 20
+                    opacity: bridge.eqSupported ? 1.0 : 0.35
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 10
+                        color: bridge.eqEnabled ? root.pal.accentSoft : "#1AFFFFFF"
+                        border.color: bridge.eqEnabled ? root.pal.accentBorder : "#24FFFFFF"
+                        border.width: 1
+                        Behavior on color { ColorAnimation { duration: 150 } }
+                        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+                        Rectangle {
+                            width: 14
+                            height: 14
+                            radius: 7
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: bridge.eqEnabled ? parent.width - width - 3 : 3
+                            color: bridge.eqEnabled ? root.pal.accent : root.pal.textSecondary
+                            Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                            Behavior on color { ColorAnimation { duration: 150 } }
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: bridge.eqSupported
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: bridge.setEqEnabled(!bridge.eqEnabled)
+                    }
+                }
+            }
+
+            // Single-row minimalist underline Presets (matching Artist | Album | Year | Recent)
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 0
+
+                Repeater {
+                    model: bridge.eqPresets
+                    delegate: Item {
+                        readonly property bool active: bridge.eqPreset === modelData
+                        Layout.fillWidth: true
+                        height: 26
+
+                        Label {
+                            id: pLbl
+                            anchors.centerIn: parent
+                            text: modelData
+                            color: active
+                                ? root.pal.textPrimary
+                                : (pMouse.containsMouse ? root.pal.textSecondary : root.pal.textMuted)
+                            font.pixelSize: 11
+                            font.weight: active ? Font.DemiBold : Font.Normal
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                        }
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            width: active ? pLbl.implicitWidth : 0
+                            height: 2
+                            radius: 1
+                            color: root.pal.accent
+                            opacity: bridge.eqEnabled ? 1.0 : 0.45
+                            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        }
+
+                        MouseArea {
+                            id: pMouse
+                            anchors.fill: parent
+                            enabled: bridge.eqSupported
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bridge.applyEqPreset(modelData)
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#14FFFFFF"
+            }
+
+            // Studio 10-Band Interactive Graph + Centered Sliders
+            Item {
+                id: eqGraphWrap
+                Layout.fillWidth: true
+                Layout.preferredHeight: 176
+                opacity: (bridge.eqSupported && bridge.eqEnabled) ? 1.0 : 0.42
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+
+                readonly property real topPad: 22
+                readonly property real bottomPad: 24
+                readonly property real trackHeight: height - topPad - bottomPad
+                readonly property real scaleColW: 26
+
+                // Subtle dB reference scale on the left (+12 / 0 / -12)
+                Label {
+                    x: 0; y: eqGraphWrap.topPad - 6
+                    width: eqGraphWrap.scaleColW - 4
+                    horizontalAlignment: Text.AlignRight
+                    text: "+12"
+                    color: root.pal.textDim
+                    font.pixelSize: 9
+                }
+                Label {
+                    x: 0; y: eqGraphWrap.topPad + eqGraphWrap.trackHeight / 2 - 6
+                    width: eqGraphWrap.scaleColW - 4
+                    horizontalAlignment: Text.AlignRight
+                    text: "0"
+                    color: root.pal.textMuted
+                    font.pixelSize: 9
+                }
+                Label {
+                    x: 0; y: eqGraphWrap.topPad + eqGraphWrap.trackHeight - 6
+                    width: eqGraphWrap.scaleColW - 4
+                    horizontalAlignment: Text.AlignRight
+                    text: "-12"
+                    color: root.pal.textDim
+                    font.pixelSize: 9
+                }
+
+                // Plot area containing reference lines, live Bézier curve, and 10 evenly spaced bands
+                Item {
+                    id: eqPlotArea
+                    anchors.left: parent.left
+                    anchors.leftMargin: eqGraphWrap.scaleColW + 4
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+
+                    // Subtle horizontal reference grid lines
+                    Rectangle {
+                        x: 0; width: parent.width; height: 1
+                        y: eqGraphWrap.topPad
+                        color: "#0DFFFFFF"
+                    }
+                    Rectangle {
+                        x: 0; width: parent.width; height: 1
+                        y: eqGraphWrap.topPad + eqGraphWrap.trackHeight / 2
+                        color: "#22FFFFFF"
+                    }
+                    Rectangle {
+                        x: 0; width: parent.width; height: 1
+                        y: eqGraphWrap.topPad + eqGraphWrap.trackHeight
+                        color: "#0DFFFFFF"
+                    }
+
+                    // Live Smooth Frequency Response Curve
+                    Canvas {
+                        id: eqCurveCanvas
+                        x: 0
+                        y: eqGraphWrap.topPad
+                        width: parent.width
+                        height: eqGraphWrap.trackHeight
+
+                        property var gainsSnapshot: bridge.eqGains
+                        property color accentCol: root.pal.accent
+                        property bool eqOn: bridge.eqEnabled
+
+                        onGainsSnapshotChanged: requestPaint()
+                        onAccentColChanged: requestPaint()
+                        onEqOnChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            var gains = bridge.eqGains
+                            if (!gains || gains.length < 2 || width <= 0 || height <= 0) return
+
+                            var n = gains.length
+                            var colW = width / n
+                            var pts = []
+                            for (var i = 0; i < n; i++) {
+                                var g = Math.max(-12, Math.min(12, Number(gains[i] || 0)))
+                                var px = (i + 0.5) * colW
+                                var py = ((12 - g) / 24.0) * height
+                                pts.push({ x: px, y: py })
+                            }
+
+                            var zeroY = height / 2.0
+                            var c = Qt.color(root.pal.accent)
+
+                            // Helper to trace smooth Catmull-Rom -> Cubic Bézier curve
+                            function traceCurve() {
+                                ctx.moveTo(pts[0].x, pts[0].y)
+                                for (var j = 0; j < pts.length - 1; j++) {
+                                    var p0 = pts[Math.max(0, j - 1)]
+                                    var p1 = pts[j]
+                                    var p2 = pts[j + 1]
+                                    var p3 = pts[Math.min(pts.length - 1, j + 2)]
+                                    var cp1x = p1.x + (p2.x - p0.x) / 6.0
+                                    var cp1y = Math.max(2, Math.min(height - 2, p1.y + (p2.y - p0.y) / 6.0))
+                                    var cp2x = p2.x - (p3.x - p1.x) / 6.0
+                                    var cp2y = Math.max(2, Math.min(height - 2, p2.y - (p3.y - p1.y) / 6.0))
+                                    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y)
+                                }
+                            }
+
+                            // Soft gradient fill between curve and 0 dB axis
+                            ctx.beginPath()
+                            traceCurve()
+                            ctx.lineTo(pts[pts.length - 1].x, zeroY)
+                            ctx.lineTo(pts[0].x, zeroY)
+                            ctx.closePath()
+
+                            var grad = ctx.createLinearGradient(0, 0, 0, height)
+                            grad.addColorStop(0.0, Qt.rgba(c.r, c.g, c.b, 0.28))
+                            grad.addColorStop(0.5, Qt.rgba(c.r, c.g, c.b, 0.05))
+                            grad.addColorStop(1.0, Qt.rgba(c.r, c.g, c.b, 0.22))
+                            ctx.fillStyle = grad
+                            ctx.fill()
+
+                            // Crisp glowing accent stroke
+                            ctx.beginPath()
+                            traceCurve()
+                            ctx.lineWidth = 2.0
+                            ctx.lineCap = "round"
+                            ctx.lineJoin = "round"
+                            ctx.strokeStyle = Qt.rgba(c.r, c.g, c.b, 0.92)
+                            ctx.stroke()
+                        }
+                    }
+
+                    // 10 Perfectly Evenly Spaced Band Columns
+                    Row {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        Repeater {
+                            model: bridge.eqBandLabels
+                            delegate: Item {
+                                id: bandCol
+                                width: eqPlotArea.width / 10
+                                height: eqPlotArea.height
+
+                                readonly property real bandVal: bridge.eqGains[index] !== undefined ? bridge.eqGains[index] : 0.0
+
+                                // dB readout (top)
+                                Label {
+                                    anchors.top: parent.top
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: (bandVal > 0 ? "+" : "") + bandVal.toFixed(0)
+                                    color: (bandSlider.hovered || bandSlider.pressed)
+                                        ? root.pal.textPrimary
+                                        : (Math.abs(bandVal) > 0.05 ? root.pal.accent : root.pal.textDim)
+                                    font.pixelSize: 10
+                                    font.weight: (bandSlider.hovered || bandSlider.pressed) ? Font.DemiBold : Font.Normal
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+
+                                // Minimalist vertical slider aligned with the curve canvas
+                                Slider {
+                                    id: bandSlider
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: eqGraphWrap.topPad
+                                    width: 24
+                                    height: eqGraphWrap.trackHeight
+                                    padding: 0
+                                    orientation: Qt.Vertical
+                                    enabled: bridge.eqSupported
+                                    from: -12
+                                    to: 12
+                                    stepSize: 0.5
+                                    value: bandVal
+                                    onMoved: {
+                                        bridge.setEqBand(index, value)
+                                        eqCurveCanvas.requestPaint()
+                                    }
+
+                                    background: Rectangle {
+                                        x: bandSlider.width / 2 - width / 2
+                                        y: 0
+                                        width: 2
+                                        height: bandSlider.height
+                                        radius: 1
+                                        color: "#18FFFFFF"
+
+                                        // Subtle accent fill from 0 dB center to handle
+                                        Rectangle {
+                                            readonly property real centerY: parent.height / 2
+                                            readonly property real thumbY: bandSlider.visualPosition * parent.height
+                                            width: parent.width
+                                            y: Math.min(centerY, thumbY)
+                                            height: Math.abs(thumbY - centerY)
+                                            radius: 1
+                                            color: root.pal.accent
+                                            opacity: 0.75
+                                        }
+                                    }
+
+                                    handle: Rectangle {
+                                        x: bandSlider.width / 2 - width / 2
+                                        y: bandSlider.visualPosition * (bandSlider.height - height)
+                                        width: (bandSlider.hovered || bandSlider.pressed) ? 13 : 10
+                                        height: width
+                                        radius: width / 2
+                                        color: bandSlider.pressed ? root.pal.accent : "#E6121620"
+                                        border.color: (bandSlider.hovered || bandSlider.pressed || Math.abs(bandVal) > 0.05)
+                                            ? root.pal.accent
+                                            : root.pal.textSecondary
+                                        border.width: 2
+                                        Behavior on width { NumberAnimation { duration: 100 } }
+                                        Behavior on color { ColorAnimation { duration: 100 } }
+                                    }
+                                }
+
+                                // Frequency label (bottom)
+                                Label {
+                                    anchors.bottom: parent.bottom
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: modelData
+                                    color: (bandSlider.hovered || bandSlider.pressed) ? root.pal.textPrimary : root.pal.textMuted
+                                    font.pixelSize: 10
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     property real lastVolume: 0.85
 
     // Keyboard & Media Controls
@@ -523,6 +976,10 @@ ApplicationWindow {
             searchInput.selectAll()
         }
     }
+
+    Item {
+        id: appContentRoot
+        anchors.fill: parent
 
     // Seamless 6-color organic mesh gradient (low-res blur upscaled smoothly = zero hard edges)
     Item {
@@ -2449,6 +2906,69 @@ ApplicationWindow {
                         }
                     }
 
+                    // Equalizer Popover Toggle
+                    Item {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: eqBtnMouse.containsMouse ? root.pal.controlHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "󰺢"
+                                color: (eqPopup.opened || bridge.eqEnabled)
+                                    ? root.pal.accent
+                                    : (eqBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary)
+                                opacity: bridge.eqSupported ? 1.0 : 0.35
+                                font.pixelSize: 16
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 2
+                                width: 4
+                                height: 4
+                                radius: 2
+                                color: root.pal.accent
+                                visible: bridge.eqEnabled && bridge.eqSupported
+                            }
+                        }
+
+                        MouseArea {
+                            id: eqBtnMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: eqPopup.opened ? eqPopup.close() : eqPopup.open()
+                        }
+
+                        ToolTip {
+                            id: eqToolTip
+                            visible: eqBtnMouse.containsMouse
+                            delay: 250
+                            text: bridge.eqSupported
+                                ? (bridge.eqEnabled ? "Equalizer (" + bridge.eqPreset + ")" : "Equalizer")
+                                : "Equalizer (install libmpv2)"
+                            background: Rectangle {
+                                radius: 6
+                                color: root.pal.windowBg
+                                border.color: root.pal.rimLight
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: eqToolTip.text
+                                color: root.pal.textPrimary
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+
                     // Subtle vertical hairline divider
                     Rectangle {
                         Layout.preferredWidth: 1
@@ -2530,5 +3050,6 @@ ApplicationWindow {
                 }
             }
         }
+    }
     }
 }
