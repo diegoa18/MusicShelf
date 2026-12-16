@@ -35,6 +35,7 @@ class EqualizerState:
     preamp_db: float = 0.0
     gains: list[float] = field(default_factory=lambda: [0.0] * len(EQ_FREQUENCIES))
     preset: str = "Flat"
+    custom_presets: dict[str, list[float]] = field(default_factory=dict)
 
 
 def _clamp_db(value: float) -> float:
@@ -53,11 +54,21 @@ def load_eq_state(path: Path | None = None) -> EqualizerState:
         gains = [_clamp_db(g) for g in raw_gains[: len(EQ_FREQUENCIES)]]
         while len(gains) < len(EQ_FREQUENCIES):
             gains.append(0.0)
+        raw_custom = data.get("custom_presets", {})
+        custom_presets: dict[str, list[float]] = {}
+        if isinstance(raw_custom, dict):
+            for k, v in raw_custom.items():
+                if isinstance(k, str) and isinstance(v, list):
+                    cleaned = [_clamp_db(g) for g in v[: len(EQ_FREQUENCIES)]]
+                    while len(cleaned) < len(EQ_FREQUENCIES):
+                        cleaned.append(0.0)
+                    custom_presets[k.strip()] = cleaned
         return EqualizerState(
             enabled=bool(data.get("enabled", False)),
             preamp_db=_clamp_db(float(data.get("preamp_db", 0.0))),
             gains=gains,
             preset=str(data.get("preset", "Custom")),
+            custom_presets=custom_presets,
         )
     except (OSError, ValueError, TypeError):
         return EqualizerState()
@@ -72,6 +83,7 @@ def save_eq_state(state: EqualizerState, path: Path | None = None) -> None:
             "preamp_db": state.preamp_db,
             "gains": state.gains,
             "preset": state.preset,
+            "custom_presets": state.custom_presets,
         }
         target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     except OSError:
@@ -85,13 +97,20 @@ def effective_gains(state: EqualizerState) -> list[float]:
     return [float(g) for g in state.gains]
 
 
+def effective_preamp(state: EqualizerState) -> float:
+    """Return active preamp in dB (0.0 dB when bypassed)."""
+    return float(state.preamp_db) if state.enabled else 0.0
+
+
 def build_mpv_af_string(state: EqualizerState) -> str:
     """Build a persistent labeled mpv filter chain updatable live via af-command."""
+    preamp = effective_preamp(state)
     gains = effective_gains(state)
-    filters = [
+    filters = [f"@eq_pre:lavfi=[volume={preamp:.1f}dB]"]
+    filters.extend(
         f"@eq{idx}:lavfi=[equalizer=f={freq}:t=q:w=1.41:g={gain:.1f}]"
         for idx, (freq, gain) in enumerate(zip(EQ_FREQUENCIES, gains, strict=True))
-    ]
+    )
     # Soft limiter prevents digital clipping when bands are boosted
     filters.append("@eq_lim:lavfi=[alimiter=limit=0.95:attack=5:release=50]")
     return ",".join(filters)

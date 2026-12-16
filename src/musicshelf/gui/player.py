@@ -10,6 +10,7 @@ from musicshelf.gui.equalizer import (
     EqualizerState,
     build_mpv_af_string,
     effective_gains,
+    effective_preamp,
 )
 
 
@@ -21,6 +22,7 @@ class AudioPlayer(QObject):
     durationChanged = Signal(int)
     mediaLoaded = Signal()
     endOfMedia = Signal()
+    gaplessAdvanced = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -36,6 +38,10 @@ class AudioPlayer(QObject):
         self._loaded_emitted = False
         self._eq_graph_ready = False
         self._applied_gains: list[float] = []
+        self._applied_preamp: float = 0.0
+        self._current_path: str = ""
+        self._preloaded_next_path: str = ""
+        self._gapless_enabled: bool = True
 
         if self._init_mpv():
             self._poll_timer = QTimer(self)
@@ -55,6 +61,7 @@ class AudioPlayer(QObject):
                 audio_display="no",
                 idle="yes",
                 keep_open="no",
+                gapless_audio="yes",
             )
             self._mpv.volume = int(round(self._volume * 100))
             return True
@@ -132,6 +139,8 @@ class AudioPlayer(QObject):
     def set_source(self, path: Path, *, autoplay: bool = False) -> None:
         self._has_source = True
         self._loaded_emitted = False
+        self._current_path = str(path)
+        self._preloaded_next_path = ""
         self._position_ms = 0
         self._duration_ms = 0
 
@@ -192,20 +201,25 @@ class AudioPlayer(QObject):
                 self._mpv.af = build_mpv_af_string(state)
                 self._eq_graph_ready = True
                 self._applied_gains = list(target_gains)
+                self._applied_preamp = effective_preamp(state)
             except Exception:  # noqa: BLE001
                 pass
             return
 
-        if target_gains == self._applied_gains:
+        target_preamp = effective_preamp(state)
+        if target_gains == self._applied_gains and abs(target_preamp - self._applied_preamp) < 0.05:
             return
 
         try:
+            if abs(target_preamp - self._applied_preamp) >= 0.05:
+                self._mpv.command("af-command", "eq_pre", "volume", f"{target_preamp:.1f}dB")
             for idx, (old_g, new_g) in enumerate(
                 zip(self._applied_gains, target_gains, strict=True)
             ):
                 if abs(new_g - old_g) >= 0.05:
                     self._mpv.command("af-command", f"eq{idx}", "g", f"{new_g:.1f}")
             self._applied_gains = list(target_gains)
+            self._applied_preamp = target_preamp
         except Exception:  # noqa: BLE001
             # Fallback if a libavfilter build rejects live af-command
             try:
@@ -214,11 +228,59 @@ class AudioPlayer(QObject):
             except Exception:  # noqa: BLE001
                 pass
 
+
+    def set_replaygain(self, mode: str) -> None:
+        if self._mpv is None:
+            return
+        mpv_mode = mode if mode in {"track", "album"} else "no"
+        try:
+            self._mpv.replaygain = mpv_mode
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_gapless(self, enabled: bool) -> None:
+        self._gapless_enabled = bool(enabled)
+        if self._mpv is not None:
+            try:
+                self._mpv.gapless_audio = "yes" if self._gapless_enabled else "no"
+                if not self._gapless_enabled:
+                    self._mpv.playlist_clear()
+                    self._preloaded_next_path = ""
+            except Exception:  # noqa: BLE001
+                pass
+
+    def preload_next(self, next_path: Path | None) -> None:
+        if self._mpv is None or not self._gapless_enabled:
+            return
+        target = str(next_path) if next_path is not None else ""
+        if target == self._preloaded_next_path:
+            return
+        try:
+            self._mpv.playlist_clear()
+            if target:
+                self._mpv.loadfile(target, "append")
+            self._preloaded_next_path = target
+        except Exception:  # noqa: BLE001
+            pass
+
     def _poll_mpv(self) -> None:
         if self._mpv is None or not self._has_source:
             return
         try:
             idle = bool(self._mpv.idle_active)
+            active_path = self._mpv.path or ""
+            if (
+                not idle
+                and active_path
+                and self._preloaded_next_path
+                and active_path == self._preloaded_next_path
+                and active_path != self._current_path
+            ):
+                self._current_path = active_path
+                self._preloaded_next_path = ""
+                self._position_ms = 0
+                self._duration_ms = 0
+                self.gaplessAdvanced.emit(active_path)
             if idle and self._loaded_emitted:
                 self._has_source = False
                 self._is_playing = False

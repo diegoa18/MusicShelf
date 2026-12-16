@@ -406,6 +406,9 @@ class MusicShelfBridge(QObject):
         self._player.durationChanged.connect(lambda _: self.positionChanged.emit())
         self._player.mediaLoaded.connect(self._on_media_loaded)
         self._player.endOfMedia.connect(self._on_end_of_media)
+        self._player.gaplessAdvanced.connect(self._on_gapless_advanced)
+        self._replaygain_mode = "off"
+        self._gapless_enabled = True
 
         self.refreshLibrary()
         self._restore_session()
@@ -941,6 +944,7 @@ class MusicShelfBridge(QObject):
         order = ("off", "queue", "track")
         idx = order.index(self._repeat_mode) if self._repeat_mode in order else 0
         self._repeat_mode = order[(idx + 1) % len(order)]
+        self._sync_gapless_next()
         self.playbackChanged.emit()
 
     @Slot(str)
@@ -958,6 +962,8 @@ class MusicShelfBridge(QObject):
             repeat_mode=self._repeat_mode,
             queue_paths=[str(t.path) for t in self._queue],
             queue_index=self._current_queue_index,
+            replaygain_mode=self._replaygain_mode,
+            gapless=self._gapless_enabled,
         )
         save_session(session)
         self._player.shutdown()
@@ -966,6 +972,10 @@ class MusicShelfBridge(QObject):
         session = load_session()
         self._player.set_volume(session.volume)
         self._repeat_mode = session.repeat_mode
+        self._replaygain_mode = session.replaygain_mode
+        self._gapless_enabled = session.gapless
+        self._player.set_replaygain(self._replaygain_mode)
+        self._player.set_gapless(self._gapless_enabled)
 
         by_path = {str(t.path): t for t in self._all_tracks}
         restored_queue = [by_path[p] for p in session.queue_paths if p in by_path]
@@ -1013,6 +1023,55 @@ class MusicShelfBridge(QObject):
         self._player.set_volume(clamped)
         self.playbackChanged.emit()
 
+    def _sync_gapless_next(self) -> None:
+        if not self._gapless_enabled or self._current_track is None:
+            self._player.preload_next(None)
+            return
+        if self._repeat_mode == "track":
+            self._player.preload_next(self._current_track.path)
+            return
+        if self._queue and 0 <= self._current_queue_index + 1 < len(self._queue):
+            self._player.preload_next(self._queue[self._current_queue_index + 1].path)
+            return
+        if self._repeat_mode == "queue" and self._queue:
+            self._player.preload_next(self._queue[0].path)
+            return
+        self._player.preload_next(None)
+
+    def _on_gapless_advanced(self, new_path: str) -> None:
+        if self._repeat_mode == "track":
+            self._track_scrobbled = False
+            self._active_lyric_index = -1
+            self.lyricsChanged.emit()
+            self._sync_gapless_next()
+            return
+
+        next_idx = self._current_queue_index + 1
+        if next_idx >= len(self._queue) and self._repeat_mode == "queue" and self._queue:
+            next_idx = 0
+        if not (0 <= next_idx < len(self._queue)):
+            return
+
+        track = self._queue[next_idx]
+        if str(track.path) != new_path:
+            return
+
+        self._current_queue_index = next_idx
+        self._current_track = track
+        self._track_scrobbled = False
+        self._current_audio_badge = _extract_audio_badge(track.path)
+        self._lyric_lines = load_lrc_file(track.lrc_path)
+        self._active_lyric_index = -1
+        self.lyricsChanged.emit()
+
+        self._palette = build_palette_from_track(track.path)
+        b1, b2, b3, b4, b5, b6 = extract_ambient_blobs(track.path)
+        self._palette = replace(self._palette, blob1=b1, blob2=b2, blob3=b3, blob4=b4, blob5=b5, blob6=b6)
+        self.themeChanged.emit()
+        self.queueChanged.emit()
+        self.playbackChanged.emit()
+        self._sync_gapless_next()
+
     def _start_track(self, track: LibraryTrack) -> None:
         self._current_track = track
         self._track_scrobbled = False
@@ -1027,6 +1086,7 @@ class MusicShelfBridge(QObject):
         self.themeChanged.emit()
 
         self._player.set_source(track.path, autoplay=True)
+        self._sync_gapless_next()
         self.playbackChanged.emit()
 
     @Slot(str, str)
@@ -1188,9 +1248,39 @@ class MusicShelfBridge(QObject):
     def eqBandLabels(self) -> list[str]:
         return list(EQ_LABELS)
 
-    @Property(list, constant=True)
+    @Property(list, notify=eqChanged)
     def eqPresets(self) -> list[str]:
-        return list(EQ_PRESETS.keys())
+        return list(EQ_PRESETS.keys()) + list(self._eq_state.custom_presets.keys())
+
+    @Property(list, notify=eqChanged)
+    def eqCustomPresets(self) -> list[str]:
+        return list(self._eq_state.custom_presets.keys())
+
+    @Property(str, notify=eqChanged)
+    def replaygainMode(self) -> str:
+        return self._replaygain_mode
+
+    @Slot(str)
+    def setReplaygainMode(self, mode: str) -> None:
+        if mode not in {"off", "track", "album"} or self._replaygain_mode == mode:
+            return
+        self._replaygain_mode = mode
+        self._player.set_replaygain(mode)
+        self.eqChanged.emit()
+
+    @Property(bool, notify=eqChanged)
+    def gaplessEnabled(self) -> bool:
+        return self._gapless_enabled
+
+    @Slot(bool)
+    def setGaplessEnabled(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self._gapless_enabled == val:
+            return
+        self._gapless_enabled = val
+        self._player.set_gapless(val)
+        self._sync_gapless_next()
+        self.eqChanged.emit()
 
     def _commit_eq(self) -> None:
         self._player.apply_equalizer(self._eq_state)
@@ -1227,7 +1317,7 @@ class MusicShelfBridge(QObject):
 
     @Slot(str)
     def applyEqPreset(self, name: str) -> None:
-        gains = EQ_PRESETS.get(name)
+        gains = EQ_PRESETS.get(name) or self._eq_state.custom_presets.get(name)
         if gains is None:
             return
         self._eq_state.gains = list(gains)
@@ -1235,6 +1325,23 @@ class MusicShelfBridge(QObject):
         if name != "Flat":
             self._eq_state.enabled = True
         self._commit_eq()
+
+    @Slot(str)
+    def saveCustomEqPreset(self, name: str) -> None:
+        cleaned = name.strip()
+        if not cleaned or cleaned in EQ_PRESETS:
+            return
+        self._eq_state.custom_presets[cleaned] = list(self._eq_state.gains)
+        self._eq_state.preset = cleaned
+        self._commit_eq()
+
+    @Slot(str)
+    def deleteCustomEqPreset(self, name: str) -> None:
+        if name in self._eq_state.custom_presets:
+            del self._eq_state.custom_presets[name]
+            if self._eq_state.preset == name:
+                self._eq_state.preset = "Custom"
+            self._commit_eq()
 
     @Slot()
     def resetEq(self) -> None:

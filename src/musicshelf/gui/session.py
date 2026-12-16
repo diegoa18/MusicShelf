@@ -24,6 +24,8 @@ class PlaybackSession:
     repeat_mode: str = "off"
     queue_paths: list[str] = field(default_factory=list)
     queue_index: int = -1
+    replaygain_mode: str = "off"
+    gapless: bool = True
 
 
 def load_session(path: Path | None = None) -> PlaybackSession:
@@ -48,6 +50,10 @@ def load_session(path: Path | None = None) -> PlaybackSession:
             repeat_mode=repeat,
             queue_paths=queue_paths,
             queue_index=int(data.get("queue_index", -1)),
+            replaygain_mode=str(data.get("replaygain_mode", "off"))
+            if str(data.get("replaygain_mode", "off")) in {"off", "track", "album"}
+            else "off",
+            gapless=bool(data.get("gapless", True)),
         )
     except (OSError, ValueError, TypeError):
         return PlaybackSession()
@@ -64,6 +70,8 @@ def save_session(session: PlaybackSession, path: Path | None = None) -> None:
             "repeat_mode": session.repeat_mode,
             "queue_paths": session.queue_paths,
             "queue_index": session.queue_index,
+            "replaygain_mode": session.replaygain_mode,
+            "gapless": session.gapless,
         }
         target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     except OSError:

@@ -889,6 +889,212 @@ ApplicationWindow {
                     }
                 }
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#14FFFFFF"
+            }
+
+            // Bottom Studio Bar: Preamp + Save Custom Preset + ReplayGain + Gapless
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                visible: bridge.eqSupported
+
+                Label {
+                    text: "Preamp"
+                    color: root.pal.textMuted
+                    font.pixelSize: 10
+                }
+
+                Slider {
+                    id: preampSlider
+                    Layout.preferredWidth: 88
+                    from: -12
+                    to: 12
+                    stepSize: 0.5
+                    value: bridge.eqPreamp
+                    onMoved: bridge.setEqPreamp(value)
+
+                    background: Rectangle {
+                        x: preampSlider.leftPadding
+                        y: preampSlider.topPadding + preampSlider.availableHeight / 2 - height / 2
+                        width: preampSlider.availableWidth
+                        height: 3
+                        radius: 1.5
+                        color: "#22FFFFFF"
+
+                        Rectangle {
+                            readonly property real centerX: parent.width / 2
+                            readonly property real thumbX: preampSlider.visualPosition * parent.width
+                            x: Math.min(centerX, thumbX)
+                            width: Math.abs(thumbX - centerX)
+                            height: parent.height
+                            radius: 1.5
+                            color: root.pal.accent
+                        }
+                    }
+
+                    handle: Rectangle {
+                        x: preampSlider.leftPadding + preampSlider.visualPosition * (preampSlider.availableWidth - width)
+                        y: preampSlider.topPadding + preampSlider.availableHeight / 2 - height / 2
+                        width: 10
+                        height: 10
+                        radius: 5
+                        color: preampSlider.pressed ? root.pal.accent : root.pal.textPrimary
+                    }
+                }
+
+                Label {
+                    text: (bridge.eqPreamp > 0 ? "+" : "") + bridge.eqPreamp.toFixed(1) + " dB"
+                    color: Math.abs(bridge.eqPreamp) > 0.05 ? root.pal.accent : root.pal.textDim
+                    font.pixelSize: 10
+                    Layout.preferredWidth: 40
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // ReplayGain cycle button (Off / Track / Album)
+                Item {
+                    implicitWidth: rgLbl.implicitWidth + 10
+                    implicitHeight: 22
+
+                    Label {
+                        id: rgLbl
+                        anchors.centerIn: parent
+                        text: "RG: " + (bridge.replaygainMode === "off" ? "Off" : (bridge.replaygainMode === "track" ? "Track" : "Album"))
+                        color: bridge.replaygainMode !== "off"
+                            ? root.pal.accent
+                            : (rgMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted)
+                        font.pixelSize: 10
+                        font.weight: bridge.replaygainMode !== "off" ? Font.DemiBold : Font.Normal
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+
+                    MouseArea {
+                        id: rgMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            var order = ["off", "track", "album"]
+                            var next = order[(order.indexOf(bridge.replaygainMode) + 1) % order.length]
+                            bridge.setReplaygainMode(next)
+                        }
+                    }
+                }
+
+                // Gapless toggle
+                Item {
+                    implicitWidth: glLbl.implicitWidth + 10
+                    implicitHeight: 22
+
+                    Label {
+                        id: glLbl
+                        anchors.centerIn: parent
+                        text: "Gapless"
+                        color: bridge.gaplessEnabled
+                            ? root.pal.accent
+                            : (glMouse.containsMouse ? root.pal.textPrimary : root.pal.textDim)
+                        font.pixelSize: 10
+                        font.weight: bridge.gaplessEnabled ? Font.DemiBold : Font.Normal
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+
+                    MouseArea {
+                        id: glMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: bridge.setGaplessEnabled(!bridge.gaplessEnabled)
+                    }
+                }
+
+                // Save custom preset inline toggle
+                Item {
+                    implicitWidth: savePLbl.implicitWidth + 8
+                    implicitHeight: 22
+
+                    Label {
+                        id: savePLbl
+                        anchors.centerIn: parent
+                        text: savePresetRow.visible ? "Cancel" : "+ Save"
+                        color: savePMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted
+                        font.pixelSize: 10
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+
+                    MouseArea {
+                        id: savePMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            savePresetRow.visible = !savePresetRow.visible
+                            if (savePresetRow.visible) customPresetInput.forceActiveFocus()
+                        }
+                    }
+                }
+            }
+
+            // Inline Custom Preset Saver
+            RowLayout {
+                id: savePresetRow
+                Layout.fillWidth: true
+                spacing: 8
+                visible: false
+
+                TextField {
+                    id: customPresetInput
+                    Layout.fillWidth: true
+                    placeholderText: "Preset name (e.g. Headphones, Speakers)..."
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 11
+                    onAccepted: {
+                        if (text.trim().length > 0) {
+                            bridge.saveCustomEqPreset(text)
+                            text = ""
+                            savePresetRow.visible = false
+                        }
+                    }
+                    background: Rectangle {
+                        radius: 6
+                        color: "#22FFFFFF"
+                        border.color: customPresetInput.activeFocus ? root.pal.accentBorder : "#18FFFFFF"
+                        border.width: 1
+                        implicitHeight: 26
+                    }
+                }
+
+                Button {
+                    text: "Save"
+                    onClicked: {
+                        if (customPresetInput.text.trim().length > 0) {
+                            bridge.saveCustomEqPreset(customPresetInput.text)
+                            customPresetInput.text = ""
+                            savePresetRow.visible = false
+                        }
+                    }
+                    background: Rectangle {
+                        radius: 6
+                        color: root.pal.accentSoft
+                        border.color: root.pal.accentBorder
+                        border.width: 1
+                        implicitHeight: 26
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: root.pal.accent
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        leftPadding: 10
+                        rightPadding: 10
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
         }
     }
 
