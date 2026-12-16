@@ -12,7 +12,7 @@ from mutagen.mp4 import MP4
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
 from PIL import Image
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
@@ -55,11 +55,27 @@ def extract_cover_bytes(audio_path: Path | None) -> bytes | None:
     return None
 
 
+_FOLDER_COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png")
+
+
+def _find_folder_cover(audio_path: Path) -> Path | None:
+    folder = audio_path.parent
+    for name in _FOLDER_COVER_NAMES:
+        candidate = folder / name
+        if candidate.exists() and candidate.is_file():
+            return candidate
+    return None
+
+
 def get_or_create_cover_file(
     audio_path: Path | None, cache_dir: Path | None = None
 ) -> Path | None:
     if audio_path is None or not audio_path.exists():
         return None
+
+    folder_cover = _find_folder_cover(audio_path)
+    if folder_cover is not None:
+        return folder_cover
 
     try:
         mtime_ns = audio_path.stat().st_mtime_ns
@@ -83,8 +99,8 @@ def get_or_create_cover_file(
     try:
         with Image.open(io.BytesIO(raw)) as img:
             rgb = img.convert("RGB")
-            rgb.thumbnail((512, 512))
-            rgb.save(cached, format="JPEG", quality=88)
+            rgb.thumbnail((800, 800), Image.Resampling.LANCZOS)
+            rgb.save(cached, format="JPEG", quality=92)
         return cached
     except Exception:  # noqa: BLE001
         return None
@@ -117,5 +133,9 @@ class CoverImageProvider(QQuickImageProvider):
             and requestedSize.width() > 0
             and requestedSize.height() > 0
         ):
-            return image.scaled(requestedSize)
+            return image.scaled(
+                requestedSize,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
         return image

@@ -12,7 +12,7 @@ from musicshelf.converter import AudioFormat, convert as default_convert
 from musicshelf.exceptions import MusicShelfError
 from musicshelf.lyrics import fetch_lyrics as default_fetch_lyrics
 from musicshelf.lyrics import write_lrc_file
-from musicshelf.metadata import write_metadata as default_write_metadata
+from musicshelf.metadata import save_album_cover, write_metadata as default_write_metadata
 from musicshelf.models import Song
 from musicshelf.organizer import get_target_path, organize
 from musicshelf.providers import MusicProvider
@@ -163,6 +163,7 @@ def process_songs(
 
                 if song.final_path:
                     target = organize(song, directory)
+                    save_album_cover(song.cover_url, target.parent)
                     if lyrics and song.synced_lyrics:
                         lrc_path = write_lrc_file(target, song.synced_lyrics)
                         if cb.on_track_lyrics is not None:

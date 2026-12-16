@@ -29,20 +29,24 @@ _FETCH_TIMEOUT = 15
 _MAX_COVER_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
-def _convert_to_jpeg(data: bytes) -> tuple[bytes, str]:
+def _encode_jpeg(
+    data: bytes, *, max_dim: int | None = None, quality: int = 90
+) -> tuple[bytes, str]:
     try:
         with Image.open(io.BytesIO(data)) as img:
             if img.mode != "RGB":
                 img = img.convert("RGB")
+            if max_dim is not None:
+                img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
             out = io.BytesIO()
-            img.save(out, format="JPEG", quality=90)
+            img.save(out, format="JPEG", quality=quality, optimize=True)
             return out.getvalue(), "image/jpeg"
     except (UnidentifiedImageError, OSError, ValueError):
         return data, _detect_mime(data)
 
 
 @lru_cache(maxsize=64)
-def _fetch_cover(url: str) -> tuple[bytes, str] | None:
+def _fetch_raw_cover(url: str) -> bytes | None:
     if not url.startswith("https://"):
         return None
     try:
@@ -51,8 +55,36 @@ def _fetch_cover(url: str) -> tuple[bytes, str] | None:
             data = resp.read(_MAX_COVER_SIZE + 1)
             if len(data) > _MAX_COVER_SIZE:
                 return None
-            return _convert_to_jpeg(data)
+            return data
     except (urllib.error.URLError, TimeoutError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=64)
+def _fetch_cover(url: str) -> tuple[bytes, str] | None:
+    """Return a compact JPEG (500px, q=82) for embedding inside audio metadata."""
+    raw = _fetch_raw_cover(url)
+    if not raw:
+        return None
+    return _encode_jpeg(raw, max_dim=500, quality=82)
+
+
+def save_album_cover(cover_url: str | None, album_dir: Path) -> Path | None:
+    """Save a single high-resolution cover.jpg in the album folder for the GUI."""
+    if not cover_url:
+        return None
+    target = album_dir / "cover.jpg"
+    if target.exists():
+        return target
+    raw = _fetch_raw_cover(cover_url)
+    if not raw:
+        return None
+    data, _mime = _encode_jpeg(raw, max_dim=1200, quality=95)
+    try:
+        album_dir.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return target
+    except OSError:
         return None
 
 
