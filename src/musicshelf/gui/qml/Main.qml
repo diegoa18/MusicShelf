@@ -826,12 +826,47 @@ ApplicationWindow {
 
         // Download Status Strip
         Rectangle {
+            property bool autoHidden: false
+            property string trackedStatus: bridge.downloadStatus
+            property bool trackedDownloading: bridge.isDownloading
+
+            function _scheduleHideIfDone() {
+                var st = (bridge.downloadStatus || "").toLowerCase()
+                var isErr = st.indexOf("error") !== -1 || st.indexOf("failed") !== -1
+                if (!bridge.isDownloading && st !== "" && !isErr) {
+                    statusHideTimer.restart()
+                } else {
+                    statusHideTimer.stop()
+                }
+            }
+
+            onTrackedStatusChanged: {
+                autoHidden = false
+                _scheduleHideIfDone()
+            }
+
+            onTrackedDownloadingChanged: {
+                if (trackedDownloading) {
+                    autoHidden = false
+                    statusHideTimer.stop()
+                } else {
+                    _scheduleHideIfDone()
+                }
+            }
+
+            Timer {
+                id: statusHideTimer
+                interval: 3500
+                repeat: false
+                onTriggered: parent.autoHidden = true
+            }
+
             Layout.fillWidth: true
             height: 30
             radius: 8
             color: "#330D1017"
             border.width: 0
-            visible: bridge.downloadStatus.length > 0
+            visible: bridge.isDownloading || (bridge.downloadStatus !== "" && !autoHidden)
 
             RowLayout {
                 anchors.fill: parent
@@ -840,6 +875,7 @@ ApplicationWindow {
                 spacing: 12
 
                 Label {
+                color: root.pal.textPrimary
                     text: bridge.downloadStatus
                     font.pixelSize: 12
                     elide: Text.ElideRight
