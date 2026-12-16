@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -135,15 +137,19 @@ def process_songs(
         if not usable:
             return result
 
-        for song in usable:
-            if cb.on_track_start is not None:
-                cb.on_track_start(song)
+        cb_lock = threading.Lock()
+        organized_by_idx: dict[int, Path] = {}
 
+        def _process_one(idx: int, song: Song) -> tuple[int, Path | None, Exception | None]:
+            if cb.on_track_start is not None:
+                with cb_lock:
+                    cb.on_track_start(song)
             try:
                 if song.download_path:
                     song.final_path = convert_fn(song.download_path, fmt, work_dir)
                     if cb.on_track_converted is not None:
-                        cb.on_track_converted(song, song.final_path)
+                        with cb_lock:
+                            cb.on_track_converted(song, song.final_path)
 
                 if song.final_path:
                     if lyrics:
@@ -152,21 +158,43 @@ def process_songs(
                         song.lyrics = plain
                     write_metadata_fn(song)
                     if cb.on_track_metadata is not None:
-                        cb.on_track_metadata(song)
+                        with cb_lock:
+                            cb.on_track_metadata(song)
 
                 if song.final_path:
                     target = organize(song, directory)
                     if lyrics and song.synced_lyrics:
                         lrc_path = write_lrc_file(target, song.synced_lyrics)
                         if cb.on_track_lyrics is not None:
-                            cb.on_track_lyrics(song, lrc_path)
-                    result.processed += 1
-                    result.organized_paths.append(target)
+                            with cb_lock:
+                                cb.on_track_lyrics(song, lrc_path)
                     if cb.on_track_organized is not None:
-                        cb.on_track_organized(song, target)
+                        with cb_lock:
+                            cb.on_track_organized(song, target)
+                    return idx, target, None
+                return idx, None, None
             except Exception as e:  # noqa: BLE001 - isolate per-track failures
-                result.failed += 1
                 if cb.on_track_error is not None:
-                    cb.on_track_error(song, e)
+                    with cb_lock:
+                        cb.on_track_error(song, e)
+                return idx, None, e
+
+        workers = min(4, len(usable))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(_process_one, idx, song)
+                for idx, song in enumerate(usable)
+            ]
+            for future in as_completed(futures):
+                idx, target, err = future.result()
+                if err is not None:
+                    result.failed += 1
+                elif target is not None:
+                    result.processed += 1
+                    organized_by_idx[idx] = target
+
+        result.organized_paths = [
+            organized_by_idx[i] for i in sorted(organized_by_idx)
+        ]
 
     return result

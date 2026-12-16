@@ -15,6 +15,15 @@ _DOWNLOAD_WORKERS = 4
 
 logger = logging.getLogger(__name__)
 
+_SAFE_AUDIO_EXTENSIONS = {"webm", "opus", "m4a", "mp3", "ogg", "flac", "wav", "mkv"}
+
+
+def sanitize_ext(ext: str | None, default: str = "webm") -> str:
+    """Return a safe lowercase audio extension or fallback to default."""
+    if ext and ext.lower() in _SAFE_AUDIO_EXTENSIONS:
+        return ext.lower()
+    return default
+
 
 class UrlType(StrEnum):
     SONG = "song"

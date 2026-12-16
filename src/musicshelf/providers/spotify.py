@@ -14,7 +14,7 @@ from yt_dlp.utils import DownloadError
 
 from musicshelf.exceptions import MusicShelfError, ValidationError
 from musicshelf.models import Song
-from musicshelf.providers.base import MusicProvider, UrlType
+from musicshelf.providers.base import MusicProvider, UrlType, sanitize_ext
 
 _USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 _NEXT_DATA_RE = re.compile(
@@ -38,11 +38,6 @@ _SPOTIFY_ID_RE = re.compile(r"^[0-9A-Za-z]{22}$")
 _PATHFINDER_SESSION: dict[str, str] = {}
 
 
-def _sanitize_ext(ext: str | None) -> str:
-    _SAFE = {"webm", "opus", "m4a", "mp3", "ogg", "flac", "wav"}
-    if ext and ext.lower() in _SAFE:
-        return ext.lower()
-    return "webm"
 
 
 def _coerce_duration(value: Any) -> float | None:
@@ -801,7 +796,7 @@ class SpotifyProvider(MusicProvider):
                 raw_id = info.get("id")
                 yt_id = raw_id if isinstance(raw_id, str) and raw_id else selected_id
                 raw_ext = info.get("ext") or selected.get("ext")
-                ext = _sanitize_ext(raw_ext if isinstance(raw_ext, str) else None)
+                ext = sanitize_ext(raw_ext if isinstance(raw_ext, str) else None)
                 song.download_path = temp_dir / f"{yt_id}.{ext}"
         except DownloadError as error:
             raise MusicShelfError(

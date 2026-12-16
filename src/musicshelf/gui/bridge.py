@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import hashlib
 import json
+import os
 import random
 import re
 import socket
@@ -27,6 +28,8 @@ from musicshelf.gui.session import PlaybackSession, load_session, save_session
 from musicshelf.gui.scrobbler import ScrobbleConfig, ScrobbleManager
 from musicshelf.gui.theme import GlassPalette, build_palette_from_track, extract_ambient_blobs
 from musicshelf.library import LibraryIndex, LibraryTrack
+from musicshelf.lyrics import fetch_lyrics, write_lrc_file
+from musicshelf.models import Song
 from musicshelf.pipeline import PipelineCallbacks, process_songs
 from musicshelf.providers import UrlType, get_provider
 
@@ -110,8 +113,6 @@ def _extract_track_number(audio_path: Path, fallback: int | None = None) -> tupl
 
 
 def _get_track_order_path() -> Path:
-    import os
-
     xdg = os.environ.get("XDG_STATE_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
     return base / "musicshelf" / "track_order.json"
@@ -298,34 +299,18 @@ class _LyricsFetchWorker(QObject):
 
     @Slot()
     def run(self) -> None:
-        params: dict[str, str] = {
-            "artist_name": self._track.artist,
-            "track_name": self._track.title,
-        }
-        if self._track.album:
-            params["album_name"] = self._track.album
-        if self._track.duration and self._track.duration > 0:
-            params["duration"] = str(int(round(self._track.duration)))
-
-        url = "https://lrclib.net/api/get?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(
-            url, headers={"User-Agent": "MusicShelf/1.0 (https://github.com/)"}
+        song = Song(
+            title=self._track.title,
+            artist=self._track.artist,
+            album=self._track.album,
+            duration=self._track.duration,
         )
-        try:
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-            self.finished.emit(str(self._track.path), False, "No synced lyrics found")
-            return
-
-        synced = (data.get("syncedLyrics") or "").strip() if isinstance(data, dict) else ""
+        synced, _plain = fetch_lyrics(song)
         if not synced:
             self.finished.emit(str(self._track.path), False, "No synced lyrics found")
             return
-
-        lrc_path = self._track.path.with_suffix(".lrc")
         try:
-            lrc_path.write_text(synced + "\n", encoding="utf-8")
+            lrc_path = write_lrc_file(self._track.path, synced)
             self.finished.emit(str(self._track.path), True, str(lrc_path))
         except OSError as exc:
             self.finished.emit(str(self._track.path), False, f"Failed to save .lrc: {exc}")
@@ -424,13 +409,14 @@ class MusicShelfBridge(QObject):
         return self._cover_provider.register_cover(key, cached_path)
 
     def _serialize_track(self, t: LibraryTrack, idx: int) -> dict[str, Any]:
+        resolved_track = self._resolved_track_order(t)[1]
         return {
             "index": idx,
             "path": str(t.path),
             "title": t.title,
             "artist": t.artist,
             "album": t.album,
-            "trackNumber": (self._resolved_track_order(t)[1] if self._resolved_track_order(t)[1] < 9999 else (idx + 1)),
+            "trackNumber": resolved_track if resolved_track < 9999 else (idx + 1),
             "year": t.year or 0,
             "duration": t.duration or 0,
             "hasLyrics": t.lrc_path is not None,

@@ -397,7 +397,7 @@ def test_process_playlist_organizes_each_track_by_its_own_album(
 
     assert result.exit_code == 0, result.stdout
     assert sorted(downloaded) == ["track-one", "track-two"]
-    assert metadata_written == ["First Song", "Second Song"]
+    assert sorted(metadata_written) == ["First Song", "Second Song"]
     assert (tmp_path / "Artist One" / "Album One" / "First Song.m4a").exists()
     assert (tmp_path / "Artist Two" / "Album Two" / "Second Song.m4a").exists()
     assert not (tmp_path / "Road Trip").exists()

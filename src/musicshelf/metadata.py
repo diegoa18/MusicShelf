@@ -5,6 +5,7 @@ import io
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
@@ -40,6 +41,7 @@ def _convert_to_jpeg(data: bytes) -> tuple[bytes, str]:
         return data, _detect_mime(data)
 
 
+@lru_cache(maxsize=64)
 def _fetch_cover(url: str) -> tuple[bytes, str] | None:
     if not url.startswith("https://"):
         return None

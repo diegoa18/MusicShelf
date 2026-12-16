@@ -151,8 +151,6 @@ def extract_ambient_blobs(
     if track_path is None:
         return default
     try:
-        import colorsys
-        from PIL import Image
         from musicshelf.gui.covers import get_or_create_cover_file
 
         cover = get_or_create_cover_file(track_path)

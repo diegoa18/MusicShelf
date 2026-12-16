@@ -10,7 +10,7 @@ from yt_dlp.utils import DownloadError
 
 from musicshelf.exceptions import MusicShelfError, ValidationError
 from musicshelf.models import Song
-from musicshelf.providers.base import MusicProvider, UrlType
+from musicshelf.providers.base import MusicProvider, UrlType, sanitize_ext
 
 _YTDLP_OPTIONS: dict[str, Any] = {
     "quiet": True,
@@ -19,7 +19,6 @@ _YTDLP_OPTIONS: dict[str, Any] = {
 
 _WATCH_URL = "https://music.youtube.com/watch?v={}"
 _SAFE_VIDEO_ID = re.compile(r"^[a-zA-Z0-9_-]{1,20}$")
-_SAFE_EXTENSIONS = {"webm", "opus", "m4a", "mp3", "ogg", "flac", "wav", "mkv"}
 
 
 def _sanitize_video_id(video_id: str | None) -> str | None:
@@ -28,10 +27,6 @@ def _sanitize_video_id(video_id: str | None) -> str | None:
     return video_id if _SAFE_VIDEO_ID.match(video_id) else None
 
 
-def _sanitize_ext(ext: str | None) -> str:
-    if ext and ext.lower() in _SAFE_EXTENSIONS:
-        return ext.lower()
-    return "webm"
 
 
 def _has_formal_metadata(info: dict[str, Any]) -> bool:
@@ -186,7 +181,7 @@ class YouTubeMusicProvider(MusicProvider):
             with YoutubeDL(options) as ydl:
                 info = ydl.extract_info(song.source_url, download=True)
             raw_ext = info.get("ext") if isinstance(info, dict) else None
-            ext = _sanitize_ext(raw_ext)
+            ext = sanitize_ext(raw_ext)
             song.download_path = temp_dir / f"{song.source_id}.{ext}"
         except DownloadError as e:
             raise MusicShelfError(f"Connection or download failure: {e.msg}") from None

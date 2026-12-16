@@ -9,7 +9,7 @@ from yt_dlp.utils import DownloadError
 
 from musicshelf.exceptions import MusicShelfError, ValidationError
 from musicshelf.models import Song
-from musicshelf.providers.base import MusicProvider, UrlType
+from musicshelf.providers.base import MusicProvider, UrlType, sanitize_ext
 
 _YTDLP_OPTIONS: dict[str, Any] = {
     "quiet": True,
@@ -17,11 +17,6 @@ _YTDLP_OPTIONS: dict[str, Any] = {
 }
 
 
-def _sanitize_ext(ext: str | None) -> str:
-    _SAFE = {"mp3", "opus", "m4a", "ogg", "flac", "wav"}
-    if ext and ext.lower() in _SAFE:
-        return ext.lower()
-    return "mp3"
 
 
 class SoundCloudProvider(MusicProvider):
@@ -162,7 +157,7 @@ class SoundCloudProvider(MusicProvider):
             with YoutubeDL(options) as ydl:
                 info = ydl.extract_info(song.source_url, download=True)
             raw_ext = info.get("ext") if isinstance(info, dict) else None
-            ext = _sanitize_ext(raw_ext)
+            ext = sanitize_ext(raw_ext, default="mp3")
             song.download_path = temp_dir / f"{song.source_id}.{ext}"
         except DownloadError as e:
             raise MusicShelfError(f"Connection or download failure: {e.msg}") from None
