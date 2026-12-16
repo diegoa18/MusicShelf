@@ -20,6 +20,7 @@ from PySide6.QtCore import Property, QObject, QThread, QTimer, QUrl, Signal, Slo
 from PySide6.QtGui import QDesktopServices
 
 from musicshelf.config import MusicShelfConfig, load_config, save_config
+from musicshelf.converter import AudioFormat
 from musicshelf.exceptions import MusicShelfError
 from musicshelf.gui.covers import CoverImageProvider, get_or_create_cover_file
 from musicshelf.gui.equalizer import (
@@ -643,6 +644,34 @@ class MusicShelfBridge(QObject):
     @Property(str, notify=configChanged)
     def libraryDirectory(self) -> str:
         return str(self._config.directory.expanduser().resolve())
+
+    @Property(str, notify=configChanged)
+    def downloadFormat(self) -> str:
+        return self._config.format.value
+
+    @Property(bool, notify=configChanged)
+    def downloadOverwrite(self) -> bool:
+        return self._config.overwrite
+
+    @Property(bool, notify=configChanged)
+    def downloadLyrics(self) -> bool:
+        return self._config.lyrics
+
+    @Property(list, constant=True)
+    def availableFormats(self) -> list[str]:
+        return [f.value for f in AudioFormat]
+
+    @Slot(str, bool, bool)
+    def saveGeneralSettings(self, fmt: str, overwrite: bool, lyrics: bool) -> None:
+        try:
+            parsed_fmt = AudioFormat(fmt.lower())
+        except ValueError:
+            parsed_fmt = self._config.format
+        self._config.format = parsed_fmt
+        self._config.overwrite = bool(overwrite)
+        self._config.lyrics = bool(lyrics)
+        save_config(self._config)
+        self.configChanged.emit()
 
     @Slot(str)
     def setLibraryDirectory(self, folder_url_or_path: str) -> None:

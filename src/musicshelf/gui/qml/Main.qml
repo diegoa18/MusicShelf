@@ -210,17 +210,37 @@ ApplicationWindow {
         onAccepted: bridge.setLibraryDirectory(selectedFolder)
     }
 
-    // Settings & Scrobbling Modal (Liquid Glass)
+    // Unified Settings Modal (Real Frosted Glass + Tabs)
     Popup {
         id: settingsModal
         anchors.centerIn: Overlay.overlay
-        width: 440
+        width: 480
         modal: true
         focus: true
         padding: 20
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+        property string activeTab: "general"
+        property string draftFormat: bridge.downloadFormat
+
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 160; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: 160; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 120; easing.type: Easing.InCubic }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.96; duration: 120; easing.type: Easing.InCubic }
+            }
+        }
+
         onAboutToShow: {
+            draftFormat = bridge.downloadFormat
+            overwriteCheck.checked = bridge.downloadOverwrite
+            lyricsCheck.checked = bridge.downloadLyrics
+
             var s = bridge.scrobbleSettings
             lbCheck.checked = Boolean(s.listenbrainzEnabled)
             lbTokenField.text = s.listenbrainzToken || ""
@@ -230,21 +250,58 @@ ApplicationWindow {
             lfmSessionField.text = s.lastfmSessionKey || ""
         }
 
-        background: Rectangle {
-            radius: 12
-            color: root.pal.windowBg
-            border.color: root.pal.rimLight
-            border.width: 1
+        background: Item {
+            ShaderEffectSource {
+                id: settingsBackdropSrc
+                anchors.fill: parent
+                sourceItem: appContentRoot
+                sourceRect: Qt.rect(settingsModal.x, settingsModal.y, settingsModal.width, settingsModal.height)
+                live: settingsModal.visible
+                hideSource: false
+                visible: false
+            }
+
+            Item {
+                id: settingsGlassMask
+                anchors.fill: parent
+                layer.enabled: true
+                visible: false
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 14
+                    color: "#FFFFFF"
+                }
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                source: settingsBackdropSrc
+                blurEnabled: true
+                blur: 1.0
+                blurMax: 64
+                autoPaddingEnabled: false
+                maskEnabled: true
+                maskSource: settingsGlassMask
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 14
+                color: "#660D1017"
+                border.color: "#24FFFFFF"
+                border.width: 1
+            }
         }
 
         contentItem: ColumnLayout {
             spacing: 14
 
+            // Header + Online indicator + Close
             RowLayout {
                 Layout.fillWidth: true
 
                 Label {
-                    text: "Scrobbling Settings"
+                    text: "Settings"
                     color: root.pal.textPrimary
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
@@ -259,155 +316,506 @@ ApplicationWindow {
                 }
             }
 
-            Rectangle {
+            // Minimalist Underline Tabs
+            RowLayout {
                 Layout.fillWidth: true
-                height: 1
-                color: root.pal.hairline
-            }
+                spacing: 18
 
-            // ListenBrainz Section
-            CheckBox {
-                id: lbCheck
-                text: "Enable ListenBrainz"
-                contentItem: Text {
-                    text: lbCheck.text
-                    color: root.pal.textPrimary
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    leftPadding: lbCheck.indicator.width + 8
-                    verticalAlignment: Text.AlignVCenter
-                }
-            }
+                Repeater {
+                    model: [
+                        { key: "general", label: "General" },
+                        { key: "audio", label: "Audio" },
+                        { key: "scrobbling", label: "Scrobbling" },
+                        { key: "shortcuts", label: "Shortcuts" }
+                    ]
+                    delegate: Item {
+                        readonly property bool active: settingsModal.activeTab === modelData.key
+                        height: 26
+                        width: tabLbl.implicitWidth + 6
 
-            TextField {
-                id: lbTokenField
-                Layout.fillWidth: true
-                enabled: lbCheck.checked
-                echoMode: TextInput.Password
-                placeholderText: "ListenBrainz User Token"
-                color: root.pal.textPrimary
-                placeholderTextColor: root.pal.textDim
-                font.pixelSize: 12
-                background: Rectangle {
-                    radius: 7
-                    color: root.pal.controlBg
-                    border.color: lbTokenField.activeFocus ? root.pal.accentBorder : root.pal.hairline
-                    border.width: 1
-                    implicitHeight: 34
-                }
-            }
+                        Label {
+                            id: tabLbl
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            color: active
+                                ? root.pal.textPrimary
+                                : (tabMouse.containsMouse ? root.pal.textSecondary : root.pal.textMuted)
+                            font.pixelSize: 12
+                            font.weight: active ? Font.DemiBold : Font.Normal
+                            Behavior on color { ColorAnimation { duration: 120 } }
+                        }
 
-            // Last.fm Section
-            CheckBox {
-                id: lfmCheck
-                text: "Enable Last.fm"
-                contentItem: Text {
-                    text: lfmCheck.text
-                    color: root.pal.textPrimary
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    leftPadding: lfmCheck.indicator.width + 8
-                    verticalAlignment: Text.AlignVCenter
-                }
-            }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            width: active ? tabLbl.implicitWidth : 0
+                            height: 2
+                            radius: 1
+                            color: root.pal.accent
+                            Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                        }
 
-            TextField {
-                id: lfmKeyField
-                Layout.fillWidth: true
-                enabled: lfmCheck.checked
-                placeholderText: "Last.fm API Key"
-                color: root.pal.textPrimary
-                placeholderTextColor: root.pal.textDim
-                font.pixelSize: 12
-                background: Rectangle {
-                    radius: 7
-                    color: root.pal.controlBg
-                    border.color: lfmKeyField.activeFocus ? root.pal.accentBorder : root.pal.hairline
-                    border.width: 1
-                    implicitHeight: 34
+                        MouseArea {
+                            id: tabMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: settingsModal.activeTab = modelData.key
+                        }
+                    }
                 }
-            }
 
-            TextField {
-                id: lfmSecretField
-                Layout.fillWidth: true
-                enabled: lfmCheck.checked
-                echoMode: TextInput.Password
-                placeholderText: "Last.fm API Secret"
-                color: root.pal.textPrimary
-                placeholderTextColor: root.pal.textDim
-                font.pixelSize: 12
-                background: Rectangle {
-                    radius: 7
-                    color: root.pal.controlBg
-                    border.color: lfmSecretField.activeFocus ? root.pal.accentBorder : root.pal.hairline
-                    border.width: 1
-                    implicitHeight: 34
-                }
-            }
-
-            TextField {
-                id: lfmSessionField
-                Layout.fillWidth: true
-                enabled: lfmCheck.checked
-                echoMode: TextInput.Password
-                placeholderText: "Last.fm Session Key"
-                color: root.pal.textPrimary
-                placeholderTextColor: root.pal.textDim
-                font.pixelSize: 12
-                background: Rectangle {
-                    radius: 7
-                    color: root.pal.controlBg
-                    border.color: lfmSessionField.activeFocus ? root.pal.accentBorder : root.pal.hairline
-                    border.width: 1
-                    implicitHeight: 34
-                }
+                Item { Layout.fillWidth: true }
             }
 
             Rectangle {
                 Layout.fillWidth: true
                 height: 1
-                color: root.pal.hairline
+                color: "#18FFFFFF"
             }
 
-            // Footer: Offline cache count + Sync + Save
+            // TAB 1: General (Folder, Download Format, Overwrite, Auto Lyrics)
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                visible: settingsModal.activeTab === "general"
+
+                Label {
+                    text: "Download Format"
+                    color: root.pal.textSecondary
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: bridge.availableFormats
+                        delegate: Item {
+                            readonly property bool selected: settingsModal.draftFormat === modelData
+                            Layout.fillWidth: true
+                            height: 30
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 7
+                                color: selected
+                                    ? root.pal.accentSoft
+                                    : (fmtMouse.containsMouse ? "#1EFFFFFF" : "#12FFFFFF")
+                                border.color: selected ? root.pal.accentBorder : "#18FFFFFF"
+                                border.width: 1
+                                Behavior on color { ColorAnimation { duration: 120 } }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: modelData.toUpperCase()
+                                    color: selected ? root.pal.accent : root.pal.textSecondary
+                                    font.pixelSize: 11
+                                    font.weight: selected ? Font.DemiBold : Font.Normal
+                                }
+                            }
+
+                            MouseArea {
+                                id: fmtMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: settingsModal.draftFormat = modelData
+                            }
+                        }
+                    }
+                }
+
+                CheckBox {
+                    id: lyricsCheck
+                    text: "Fetch synced lyrics (.lrc) automatically on download"
+                    contentItem: Text {
+                        text: lyricsCheck.text
+                        color: root.pal.textPrimary
+                        font.pixelSize: 12
+                        leftPadding: lyricsCheck.indicator.width + 8
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                CheckBox {
+                    id: overwriteCheck
+                    text: "Overwrite existing tracks when re-downloading"
+                    contentItem: Text {
+                        text: overwriteCheck.text
+                        color: root.pal.textPrimary
+                        font.pixelSize: 12
+                        leftPadding: overwriteCheck.indicator.width + 8
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Layout.topMargin: 4
+
+                    Label {
+                        text: "Library: " + bridge.libraryDirectory
+                        color: root.pal.textMuted
+                        font.pixelSize: 11
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                    }
+
+                    Button {
+                        text: "Change folder"
+                        onClicked: libraryFolderDialog.open()
+                        background: Rectangle {
+                            radius: 7
+                            color: parent.hovered ? "#22FFFFFF" : "#14FFFFFF"
+                            border.color: "#1CFFFFFF"
+                            border.width: 1
+                            implicitHeight: 28
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: root.pal.textPrimary
+                            font.pixelSize: 11
+                            leftPadding: 10
+                            rightPadding: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            // TAB 2: Audio (ReplayGain, Gapless, Engine Info)
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 14
+                visible: settingsModal.activeTab === "audio"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        text: "Audio Engine"
+                        color: root.pal.textSecondary
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        text: bridge.eqSupported ? "libmpv (Native DSP)" : "Qt Multimedia (Fallback)"
+                        color: bridge.eqSupported ? root.pal.accent : root.pal.textMuted
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Label {
+                        text: "ReplayGain"
+                        color: root.pal.textPrimary
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+
+                    Repeater {
+                        model: [
+                            { key: "off", label: "Off" },
+                            { key: "track", label: "Track" },
+                            { key: "album", label: "Album" }
+                        ]
+                        delegate: Item {
+                            readonly property bool active: bridge.replaygainMode === modelData.key
+                            width: 60
+                            height: 28
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 7
+                                color: active ? root.pal.accentSoft : "#12FFFFFF"
+                                border.color: active ? root.pal.accentBorder : "#18FFFFFF"
+                                border.width: 1
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: active ? root.pal.accent : root.pal.textSecondary
+                                    font.pixelSize: 11
+                                    font.weight: active ? Font.DemiBold : Font.Normal
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: bridge.eqSupported
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: bridge.setReplaygainMode(modelData.key)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            text: "Gapless Playback"
+                            color: root.pal.textPrimary
+                            font.pixelSize: 12
+                        }
+                        Label {
+                            text: "Preloads the next track for seamless album transitions"
+                            color: root.pal.textMuted
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    Button {
+                        text: bridge.gaplessEnabled ? "On" : "Off"
+                        enabled: bridge.eqSupported
+                        onClicked: bridge.setGaplessEnabled(!bridge.gaplessEnabled)
+                        background: Rectangle {
+                            radius: 7
+                            color: bridge.gaplessEnabled ? root.pal.accentSoft : "#12FFFFFF"
+                            border.color: bridge.gaplessEnabled ? root.pal.accentBorder : "#18FFFFFF"
+                            border.width: 1
+                            implicitWidth: 52
+                            implicitHeight: 28
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: bridge.gaplessEnabled ? root.pal.accent : root.pal.textMuted
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            // TAB 3: Scrobbling
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                visible: settingsModal.activeTab === "scrobbling"
+
+                CheckBox {
+                    id: lbCheck
+                    text: "Enable ListenBrainz"
+                    contentItem: Text {
+                        text: lbCheck.text
+                        color: root.pal.textPrimary
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        leftPadding: lbCheck.indicator.width + 8
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                TextField {
+                    id: lbTokenField
+                    Layout.fillWidth: true
+                    enabled: lbCheck.checked
+                    echoMode: TextInput.Password
+                    placeholderText: "ListenBrainz User Token"
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7
+                        color: "#16FFFFFF"
+                        border.color: lbTokenField.activeFocus ? root.pal.accentBorder : "#1CFFFFFF"
+                        border.width: 1
+                        implicitHeight: 32
+                    }
+                }
+
+                CheckBox {
+                    id: lfmCheck
+                    text: "Enable Last.fm"
+                    contentItem: Text {
+                        text: lfmCheck.text
+                        color: root.pal.textPrimary
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        leftPadding: lfmCheck.indicator.width + 8
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+
+                TextField {
+                    id: lfmKeyField
+                    Layout.fillWidth: true
+                    enabled: lfmCheck.checked
+                    placeholderText: "Last.fm API Key"
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7
+                        color: "#16FFFFFF"
+                        border.color: lfmKeyField.activeFocus ? root.pal.accentBorder : "#1CFFFFFF"
+                        border.width: 1
+                        implicitHeight: 32
+                    }
+                }
+
+                TextField {
+                    id: lfmSecretField
+                    Layout.fillWidth: true
+                    enabled: lfmCheck.checked
+                    echoMode: TextInput.Password
+                    placeholderText: "Last.fm API Secret"
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7
+                        color: "#16FFFFFF"
+                        border.color: lfmSecretField.activeFocus ? root.pal.accentBorder : "#1CFFFFFF"
+                        border.width: 1
+                        implicitHeight: 32
+                    }
+                }
+
+                TextField {
+                    id: lfmSessionField
+                    Layout.fillWidth: true
+                    enabled: lfmCheck.checked
+                    echoMode: TextInput.Password
+                    placeholderText: "Last.fm Session Key"
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7
+                        color: "#16FFFFFF"
+                        border.color: lfmSessionField.activeFocus ? root.pal.accentBorder : "#1CFFFFFF"
+                        border.width: 1
+                        implicitHeight: 32
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label {
+                        text: "Offline cache: " + (bridge.scrobbleSettings.pendingCount || 0)
+                        color: root.pal.textMuted
+                        font.pixelSize: 11
+                        Layout.fillWidth: true
+                    }
+                    Button {
+                        id: syncScrobbleBtn
+                        text: "Sync now"
+                        enabled: bridge.isOnline && (bridge.scrobbleSettings.pendingCount || 0) > 0
+                        onClicked: bridge.syncScrobblesNow()
+                        background: Rectangle {
+                            radius: 7
+                            color: syncScrobbleBtn.hovered ? "#22FFFFFF" : "#12FFFFFF"
+                            border.color: "#1CFFFFFF"
+                            border.width: 1
+                            implicitHeight: 28
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: syncScrobbleBtn.enabled ? root.pal.textPrimary : root.pal.textDim
+                            font.pixelSize: 11
+                            leftPadding: 10
+                            rightPadding: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            // TAB 4: Shortcuts
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                visible: settingsModal.activeTab === "shortcuts"
+
+                Repeater {
+                    model: [
+                        { key: "Space", desc: "Play / Pause" },
+                        { key: "Ctrl + ← / →", desc: "Previous / Next track" },
+                        { key: "F", desc: "Toggle immersive Now Playing" },
+                        { key: "Ctrl + K  or  /", desc: "Focus search bar" },
+                        { key: "Esc", desc: "Close Now Playing / Unfocus" }
+                    ]
+                    delegate: RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: modelData.desc
+                            color: root.pal.textSecondary
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                        }
+                        Rectangle {
+                            radius: 5
+                            color: "#18FFFFFF"
+                            border.color: "#22FFFFFF"
+                            border.width: 1
+                            implicitWidth: keyLbl.implicitWidth + 12
+                            implicitHeight: 22
+                            Label {
+                                id: keyLbl
+                                anchors.centerIn: parent
+                                text: modelData.key
+                                color: root.pal.accent
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#18FFFFFF"
+            }
+
+            // Footer: Save & Close
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Label {
-                    text: "Offline cache: " + (bridge.scrobbleSettings.pendingCount || 0)
-                    color: root.pal.textMuted
-                    font.pixelSize: 11
-                    Layout.fillWidth: true
-                }
+                Item { Layout.fillWidth: true }
 
                 Button {
-                    id: syncScrobbleBtn
-                    text: "Sync now"
-                    enabled: bridge.isOnline && (bridge.scrobbleSettings.pendingCount || 0) > 0
-                    onClicked: bridge.syncScrobblesNow()
+                    text: "Close"
+                    onClicked: settingsModal.close()
                     background: Rectangle {
                         radius: 7
-                        color: syncScrobbleBtn.hovered ? root.pal.controlHover : root.pal.controlBg
-                        border.color: root.pal.hairline
-                        border.width: 1
+                        color: parent.hovered ? "#1CFFFFFF" : "transparent"
                         implicitHeight: 30
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: syncScrobbleBtn.enabled ? root.pal.textPrimary : root.pal.textDim
+                        color: root.pal.textMuted
                         font.pixelSize: 11
-                        leftPadding: 10
-                        rightPadding: 10
+                        leftPadding: 12
+                        rightPadding: 12
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
 
                 Button {
-                    id: saveScrobbleBtn
+                    id: saveAllSettingsBtn
                     text: "Save"
                     onClicked: {
+                        bridge.saveGeneralSettings(
+                            settingsModal.draftFormat,
+                            overwriteCheck.checked,
+                            lyricsCheck.checked
+                        )
                         bridge.saveScrobbleSettings(
                             lbCheck.checked,
                             lbTokenField.text,
@@ -420,25 +828,24 @@ ApplicationWindow {
                     }
                     background: Rectangle {
                         radius: 7
-                        color: saveScrobbleBtn.hovered ? root.pal.accent : root.pal.accentSoft
+                        color: saveAllSettingsBtn.hovered ? root.pal.accent : root.pal.accentSoft
                         border.color: root.pal.accentBorder
                         border.width: 1
                         implicitHeight: 30
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: saveScrobbleBtn.hovered ? root.pal.accentText : root.pal.textPrimary
+                        color: saveAllSettingsBtn.hovered ? root.pal.accentText : root.pal.textPrimary
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
-                        leftPadding: 14
-                        rightPadding: 14
+                        leftPadding: 16
+                        rightPadding: 16
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
             }
         }
     }
-
 
     // 10-Band Equalizer — Real Frosted Glass Popover + Live Frequency Curve
     Popup {
@@ -1615,14 +2022,41 @@ ApplicationWindow {
                     Layout.alignment: Qt.AlignVCenter | Qt.AlignHCenter
                     spacing: 16
 
-                    RoundedCover {
+                    Item {
                         Layout.preferredWidth: 290
                         Layout.preferredHeight: 290
                         Layout.alignment: Qt.AlignHCenter
-                        source: bridge.currentCoverUrl
-                        radius: 14
-                        iconSize: 56
-                        borderColor: root.pal.rimLight
+
+                        // Soft ambient color glow behind cover art
+                        Rectangle {
+                            id: npGlowSrc
+                            anchors.centerIn: parent
+                            width: 260
+                            height: 260
+                            radius: 130
+                            color: root.pal.accent
+                            opacity: 0.34
+                            visible: false
+                            Behavior on color { ColorAnimation { duration: 400 } }
+                        }
+
+                        MultiEffect {
+                            anchors.centerIn: parent
+                            width: 340
+                            height: 340
+                            source: npGlowSrc
+                            blurEnabled: true
+                            blur: 1.0
+                            blurMax: 64
+                        }
+
+                        RoundedCover {
+                            anchors.fill: parent
+                            source: bridge.currentCoverUrl
+                            radius: 14
+                            iconSize: 56
+                            borderColor: root.pal.rimLight
+                        }
                     }
 
                     ColumnLayout {
@@ -1700,6 +2134,8 @@ ApplicationWindow {
                         width: npLyricsView.width
                         height: npLyricText.implicitHeight
 
+                        readonly property int distFromActive: bridge.activeLyricIndex >= 0 ? Math.abs(index - bridge.activeLyricIndex) : 0
+
                         Text {
                             id: npLyricText
                             width: parent.width
@@ -1708,11 +2144,19 @@ ApplicationWindow {
                             color: activeLine
                                 ? root.pal.accent
                                 : (npLyricMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted)
-                            font.pixelSize: activeLine ? 22 : 17
+                            font.pixelSize: activeLine ? 23 : 17
                             font.weight: activeLine ? Font.DemiBold : Font.Normal
-                            opacity: (activeLine || npLyricMouse.containsMouse) ? 1.0 : 0.55
-                            Behavior on color { ColorAnimation { duration: 150 } }
-                            Behavior on opacity { NumberAnimation { duration: 150 } }
+                            opacity: (activeLine || npLyricMouse.containsMouse)
+                                ? 1.0
+                                : (distFromActive <= 1 ? 0.52 : 0.30)
+                            layer.enabled: !activeLine && !npLyricMouse.containsMouse && distFromActive >= 2
+                            layer.effect: MultiEffect {
+                                blurEnabled: true
+                                blur: 0.24
+                                blurMax: 16
+                            }
+                            Behavior on color { ColorAnimation { duration: 180 } }
+                            Behavior on opacity { NumberAnimation { duration: 180 } }
                         }
 
                         MouseArea {
@@ -2002,6 +2446,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         visible: bridge.totalTracks > 0 && (bridge.viewMode === "albums" || bridge.viewMode === "artist")
+                        opacity: visible ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         clip: true
                         cellWidth: Math.max(168, Math.floor(width / Math.max(1, Math.floor(width / 188))))
                         cellHeight: cellWidth + 46
@@ -2219,6 +2665,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         visible: bridge.totalTracks > 0 && bridge.viewMode === "album"
+                        opacity: visible ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         spacing: 16
 
                         ColumnLayout {
@@ -2390,6 +2838,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         visible: bridge.viewMode === "queue"
+                        opacity: visible ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         clip: true
                         spacing: 4
                         model: bridge.queueTracks
