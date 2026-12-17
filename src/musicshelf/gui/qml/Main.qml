@@ -203,6 +203,142 @@ ApplicationWindow {
         }
     }
 
+    // Reusable real frosted-glass backdrop that adapts to the active theme
+    // Cover art with View Album-style animated playing bars overlay
+    component TrackCoverTile: Item {
+        id: tile
+        property string source: ""
+        property bool isCurrent: false
+        property bool isPlaying: false
+        property real size: 36
+
+        implicitWidth: size
+        implicitHeight: size
+
+        RoundedCover {
+            anchors.fill: parent
+            source: tile.source
+            radius: 7
+            iconSize: 15
+            opacity: tile.isCurrent ? 0.38 : 1.0
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 26
+            height: 26
+            radius: 13
+            visible: tile.isCurrent
+            color: root.pal.accentSoft
+            border.color: root.pal.accentBorder
+            border.width: 1
+
+            Row {
+                anchors.centerIn: parent
+                spacing: 2
+                visible: tile.isPlaying
+
+                Repeater {
+                    model: [
+                        { minH: 4, maxH: 12, dur: 420 },
+                        { minH: 5, maxH: 14, dur: 340 },
+                        { minH: 4, maxH: 10, dur: 490 }
+                    ]
+                    delegate: Rectangle {
+                        width: 2.5
+                        height: modelData.minH
+                        radius: 1.25
+                        color: root.pal.accent
+                        anchors.bottom: parent.bottom
+
+                        SequentialAnimation on height {
+                            running: tile.isCurrent && tile.isPlaying
+                            loops: Animation.Infinite
+                            NumberAnimation { to: modelData.maxH; duration: modelData.dur; easing.type: Easing.InOutSine }
+                            NumberAnimation { to: modelData.minH; duration: modelData.dur; easing.type: Easing.InOutSine }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                anchors.centerIn: parent
+                visible: !tile.isPlaying
+                text: "󰏤"
+                color: root.pal.accent
+                font.pixelSize: 12
+            }
+        }
+    }
+
+    component FrostedGlassBg: Item {
+        id: fg
+        property real radius: 14
+        property bool active: true
+        property real tintOpacity: 0.44
+
+        readonly property point scenePos: active ? fg.mapToItem(appContentRoot, 0, 0) : Qt.point(0, 0)
+
+        ShaderEffectSource {
+            id: fgSrc
+            anchors.fill: parent
+            sourceItem: appContentRoot
+            sourceRect: Qt.rect(fg.scenePos.x, fg.scenePos.y, fg.width, fg.height)
+            live: fg.active
+            hideSource: false
+            visible: false
+        }
+
+        Item {
+            id: fgMask
+            anchors.fill: parent
+            layer.enabled: true
+            visible: false
+            Rectangle {
+                anchors.fill: parent
+                radius: fg.radius
+                color: "#FFFFFF"
+            }
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            source: fgSrc
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 56
+            autoPaddingEnabled: false
+            maskEnabled: true
+            maskSource: fgMask
+        }
+
+        // Subtle neutral dark scrim so bright covers behind never wash out muted text
+        Rectangle {
+            anchors.fill: parent
+            radius: fg.radius
+            color: "#000000"
+            opacity: 0.22
+        }
+
+        // Theme-adaptive translucent veil (no hardcoded blue tint)
+        Rectangle {
+            anchors.fill: parent
+            radius: fg.radius
+            color: root.pal.windowBg
+            opacity: fg.tintOpacity
+            Behavior on color { ColorAnimation { duration: 220 } }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: fg.radius
+            color: "transparent"
+            border.color: "#22FFFFFF"
+            border.width: 1
+        }
+    }
+
     FolderDialog {
         id: libraryFolderDialog
         title: "Select library root folder"
@@ -250,48 +386,7 @@ ApplicationWindow {
             lfmSessionField.text = s.lastfmSessionKey || ""
         }
 
-        background: Item {
-            ShaderEffectSource {
-                id: settingsBackdropSrc
-                anchors.fill: parent
-                sourceItem: appContentRoot
-                sourceRect: Qt.rect(settingsModal.x, settingsModal.y, settingsModal.width, settingsModal.height)
-                live: settingsModal.visible
-                hideSource: false
-                visible: false
-            }
-
-            Item {
-                id: settingsGlassMask
-                anchors.fill: parent
-                layer.enabled: true
-                visible: false
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 14
-                    color: "#FFFFFF"
-                }
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                source: settingsBackdropSrc
-                blurEnabled: true
-                blur: 1.0
-                blurMax: 64
-                autoPaddingEnabled: false
-                maskEnabled: true
-                maskSource: settingsGlassMask
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: 14
-                color: "#660D1017"
-                border.color: "#24FFFFFF"
-                border.width: 1
-            }
-        }
+        background: FrostedGlassBg { radius: 14; active: settingsModal.visible; tintOpacity: 0.62 }
 
         contentItem: ColumnLayout {
             spacing: 14
@@ -848,6 +943,240 @@ ApplicationWindow {
     }
 
     // 10-Band Equalizer — Real Frosted Glass Popover + Live Frequency Curve
+    // Unified Add-to-Playlist Frosted-Glass Popover (tracks & full albums, always allows creating)
+    Popup {
+        id: playlistPickerPopup
+        width: 272
+        padding: 14
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        property string mode: "track"
+        property string targetTrackPath: ""
+        property string targetArtist: ""
+        property string targetAlbum: ""
+        property string targetLabel: ""
+
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 150; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: 150; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 110; easing.type: Easing.InCubic }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.96; duration: 110; easing.type: Easing.InCubic }
+            }
+        }
+
+        function openNear(anchorItem) {
+            var listH = bridge.playlists.length > 0 ? Math.min(180, bridge.playlists.length * 32) : 24
+            var estH = Math.min(316, 126 + listH)
+            if (anchorItem && typeof anchorItem.mapToItem === "function") {
+                var pt = anchorItem.mapToItem(appContentRoot, anchorItem.width, 0)
+                var px = Math.max(12, Math.min(root.width - width - 12, pt.x - width))
+                var py = pt.y - estH - 8
+                if (py < 12) {
+                    py = Math.max(12, Math.min(root.height - estH - 12, pt.y + anchorItem.height + 8))
+                }
+                x = px
+                y = py
+            } else {
+                x = Math.max(12, (root.width - width) / 2)
+                y = Math.max(12, (root.height - estH) / 2)
+            }
+            newPlPickerInput.text = ""
+            open()
+        }
+
+        function openForTrack(anchorItem, trackPath, label) {
+            if (!trackPath || trackPath.length === 0) return
+            mode = "track"
+            targetTrackPath = trackPath
+            targetArtist = ""
+            targetAlbum = ""
+            targetLabel = label || ""
+            openNear(anchorItem)
+        }
+
+        function openForAlbum(artist, album) {
+            if (!album || album.length === 0) return
+            mode = "album"
+            targetTrackPath = ""
+            targetArtist = artist || ""
+            targetAlbum = album
+            targetLabel = artist ? (artist + " — " + album) : album
+            openNear(null)
+        }
+
+        function addToExisting(plId) {
+            if (mode === "album") {
+                bridge.addAlbumToPlaylist(plId, targetArtist, targetAlbum)
+            } else if (targetTrackPath.length > 0) {
+                bridge.addTrackToPlaylist(plId, targetTrackPath)
+            }
+            close()
+        }
+
+        function createAndAdd() {
+            var name = newPlPickerInput.text.trim()
+            if (name.length === 0) return
+            if (mode === "album") {
+                bridge.createPlaylistAndAddAlbum(name, targetArtist, targetAlbum)
+            } else if (targetTrackPath.length > 0) {
+                bridge.createPlaylistAndAddTrack(name, targetTrackPath)
+            }
+            newPlPickerInput.text = ""
+            close()
+        }
+
+        onOpened: {
+            if (bridge.playlists.length === 0) {
+                newPlPickerInput.forceActiveFocus()
+            }
+        }
+
+        background: FrostedGlassBg {
+            radius: 12
+            active: playlistPickerPopup.visible
+            tintOpacity: 0.62
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    text: playlistPickerPopup.mode === "album" ? "Add album to playlist" : "Add to playlist"
+                    color: root.pal.textPrimary
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+
+                Label {
+                    visible: playlistPickerPopup.targetLabel.length > 0
+                    text: playlistPickerPopup.targetLabel
+                    color: root.pal.textMuted
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+
+            ListView {
+                id: plPickerList
+                Layout.fillWidth: true
+                Layout.preferredHeight: bridge.playlists.length > 0 ? Math.min(180, bridge.playlists.length * 32) : 0
+                visible: bridge.playlists.length > 0
+                clip: true
+                spacing: 2
+                model: bridge.playlists
+
+                delegate: Rectangle {
+                    width: plPickerList.width
+                    height: 30
+                    radius: 7
+                    color: plPickRowMouse.containsMouse ? root.pal.accentSoft : "transparent"
+                    Behavior on color { ColorAnimation { duration: 100 } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 6
+
+                        Label {
+                            text: modelData.name
+                            color: plPickRowMouse.containsMouse ? root.pal.accent : root.pal.textPrimary
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Label {
+                            text: modelData.trackCount
+                            color: root.pal.textDim
+                            font.pixelSize: 10
+                        }
+                    }
+
+                    MouseArea {
+                        id: plPickRowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: playlistPickerPopup.addToExisting(modelData.id)
+                    }
+                }
+            }
+
+            Label {
+                visible: bridge.playlists.length === 0
+                text: "No playlists yet — create one below"
+                color: root.pal.textSecondary
+                font.pixelSize: 11
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: 2
+                Layout.bottomMargin: 2
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#22FFFFFF"
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                TextField {
+                    id: newPlPickerInput
+                    Layout.fillWidth: true
+                    placeholderText: "New playlist..."
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 11
+                    onAccepted: playlistPickerPopup.createAndAdd()
+                    background: Rectangle {
+                        radius: 6
+                        color: "#1CFFFFFF"
+                        border.color: newPlPickerInput.activeFocus ? root.pal.accentBorder : "#24FFFFFF"
+                        border.width: 1
+                        implicitHeight: 28
+                    }
+                }
+
+                Button {
+                    text: "+"
+                    onClicked: playlistPickerPopup.createAndAdd()
+                    background: Rectangle {
+                        radius: 6
+                        color: parent.hovered ? root.pal.accent : root.pal.accentSoft
+                        border.color: root.pal.accentBorder
+                        border.width: 1
+                        implicitWidth: 28
+                        implicitHeight: 28
+                        Behavior on color { ColorAnimation { duration: 120 } }
+                    }
+                    contentItem: Text {
+                        text: "+"
+                        color: parent.hovered ? root.pal.accentText : root.pal.accent
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
     Popup {
         id: eqPopup
         x: Math.max(16, root.width - width - 16)
@@ -872,52 +1201,7 @@ ApplicationWindow {
             }
         }
 
-        // True frosted-glass background blurring whatever is behind the popover
-        background: Item {
-            id: eqGlassBg
-
-            ShaderEffectSource {
-                id: eqBackdropSrc
-                anchors.fill: parent
-                sourceItem: appContentRoot
-                sourceRect: Qt.rect(eqPopup.x, eqPopup.y, eqPopup.width, eqPopup.height)
-                live: eqPopup.visible
-                hideSource: false
-                visible: false
-            }
-
-            Item {
-                id: eqGlassMask
-                anchors.fill: parent
-                layer.enabled: true
-                visible: false
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 14
-                    color: "#FFFFFF"
-                }
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                source: eqBackdropSrc
-                blurEnabled: true
-                blur: 1.0
-                blurMax: 64
-                autoPaddingEnabled: false
-                maskEnabled: true
-                maskSource: eqGlassMask
-            }
-
-            // Soft frosted tint + hairline specular rim
-            Rectangle {
-                anchors.fill: parent
-                radius: 14
-                color: "#590D1017"
-                border.color: "#22FFFFFF"
-                border.width: 1
-            }
-        }
+        background: FrostedGlassBg { radius: 14; active: eqPopup.visible; tintOpacity: 0.58 }
 
         contentItem: ColumnLayout {
             spacing: 14
@@ -2027,27 +2311,28 @@ ApplicationWindow {
                         Layout.preferredHeight: 290
                         Layout.alignment: Qt.AlignHCenter
 
-                        // Soft ambient color glow behind cover art
+                        // Smooth Gaussian ambient glow following the exact rounded-square silhouette
                         Rectangle {
                             id: npGlowSrc
-                            anchors.centerIn: parent
-                            width: 260
-                            height: 260
-                            radius: 130
+                            anchors.fill: parent
+                            radius: 14
                             color: root.pal.accent
-                            opacity: 0.34
                             visible: false
                             Behavior on color { ColorAnimation { duration: 400 } }
                         }
 
                         MultiEffect {
-                            anchors.centerIn: parent
-                            width: 340
-                            height: 340
+                            anchors.fill: parent
                             source: npGlowSrc
-                            blurEnabled: true
-                            blur: 1.0
+                            autoPaddingEnabled: true
+                            shadowEnabled: true
+                            shadowColor: root.pal.accent
+                            shadowBlur: 1.0
                             blurMax: 64
+                            shadowOpacity: 0.55
+                            shadowScale: 1.03
+                            shadowHorizontalOffset: 0
+                            shadowVerticalOffset: 0
                         }
 
                         RoundedCover {
@@ -2229,7 +2514,11 @@ ApplicationWindow {
                                     ? bridge.selectedArtist
                                     : (bridge.viewMode === "queue"
                                         ? "Up Next (" + bridge.queueTracks.length + ")"
-                                        : bridge.selectedAlbum))
+                                        : (bridge.viewMode === "favorites"
+                                            ? "Favorites (" + bridge.collectionTracks.length + ")"
+                                            : (bridge.viewMode === "playlist"
+                                                ? bridge.selectedPlaylistName + " (" + bridge.collectionTracks.length + ")"
+                                                : bridge.selectedAlbum))))
                             color: root.pal.textPrimary
                             font.weight: Font.DemiBold
                             font.pixelSize: 15
@@ -2285,6 +2574,238 @@ ApplicationWindow {
                                         onClicked: bridge.setAlbumSortMode(modelData.key)
                                     }
                                 }
+                            }
+                        }
+
+                        // Favorites quick button
+                        Button {
+                            id: favNavBtn
+                            visible: bridge.viewMode === "albums" && bridge.totalTracks > 0
+                            text: "♥ " + bridge.favoritesCount
+                            onClicked: bridge.openFavoritesView()
+                            background: Rectangle {
+                                radius: 7
+                                color: favNavBtn.hovered ? root.pal.controlHover : "transparent"
+                                implicitHeight: 28
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: favNavBtn.hovered ? root.pal.accent : root.pal.textSecondary
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        // Local Playlists dropdown button
+                        Button {
+                            id: playlistsNavBtn
+                            visible: bridge.viewMode === "albums" && bridge.totalTracks > 0
+                            text: "Playlists (" + bridge.playlists.length + ")"
+                            onClicked: playlistsMenuPopup.opened ? playlistsMenuPopup.close() : playlistsMenuPopup.open()
+                            background: Rectangle {
+                                radius: 7
+                                color: playlistsNavBtn.hovered ? root.pal.controlHover : "transparent"
+                                implicitHeight: 28
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: playlistsNavBtn.hovered ? root.pal.textPrimary : root.pal.textSecondary
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Popup {
+                                id: playlistsMenuPopup
+                                y: playlistsNavBtn.height + 6
+                                x: -width + playlistsNavBtn.width
+                                width: 220
+                                padding: 10
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                background: FrostedGlassBg { radius: 12; active: playlistsMenuPopup.visible; tintOpacity: 0.58 }
+
+                                contentItem: ColumnLayout {
+                                    spacing: 6
+
+                                    Repeater {
+                                        model: bridge.playlists
+                                        delegate: Rectangle {
+                                            Layout.fillWidth: true
+                                            height: 28
+                                            radius: 6
+                                            color: plRowMouse.containsMouse ? root.pal.accentSoft : "transparent"
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 8
+                                                anchors.rightMargin: 8
+                                                Label {
+                                                    text: modelData.name
+                                                    color: plRowMouse.containsMouse ? root.pal.accent : root.pal.textPrimary
+                                                    font.pixelSize: 12
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                                Label {
+                                                    text: modelData.trackCount
+                                                    color: root.pal.textDim
+                                                    font.pixelSize: 10
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: plRowMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    playlistsMenuPopup.close()
+                                                    bridge.openPlaylistView(modelData.id)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        visible: bridge.playlists.length === 0
+                                        text: "No local playlists yet"
+                                        color: root.pal.textDim
+                                        font.pixelSize: 11
+                                        Layout.alignment: Qt.AlignHCenter
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: root.pal.hairline
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        TextField {
+                                            id: newPlInput
+                                            Layout.fillWidth: true
+                                            placeholderText: "New playlist..."
+                                            color: root.pal.textPrimary
+                                            placeholderTextColor: root.pal.textDim
+                                            font.pixelSize: 11
+                                            onAccepted: {
+                                                if (text.trim().length > 0) {
+                                                    bridge.createPlaylist(text)
+                                                    text = ""
+                                                }
+                                            }
+                                            background: Rectangle {
+                                                radius: 6
+                                                color: "#18FFFFFF"
+                                                border.color: newPlInput.activeFocus ? root.pal.accentBorder : "#1CFFFFFF"
+                                                border.width: 1
+                                                implicitHeight: 26
+                                            }
+                                        }
+                                        Button {
+                                            text: "+"
+                                            onClicked: {
+                                                if (newPlInput.text.trim().length > 0) {
+                                                    bridge.createPlaylist(newPlInput.text)
+                                                    newPlInput.text = ""
+                                                }
+                                            }
+                                            background: Rectangle {
+                                                radius: 6
+                                                color: root.pal.accentSoft
+                                                border.color: root.pal.accentBorder
+                                                border.width: 1
+                                                implicitWidth: 26
+                                                implicitHeight: 26
+                                            }
+                                            contentItem: Text {
+                                                text: "+"
+                                                color: root.pal.accent
+                                                font.pixelSize: 13
+                                                font.weight: Font.DemiBold
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Play All for Favorites / Playlist views
+                        Button {
+                            id: playCollectionBtn
+                            visible: (bridge.viewMode === "favorites" || bridge.viewMode === "playlist") && bridge.collectionTracks.length > 0
+                            text: "󰐊 Play all"
+                            onClicked: bridge.playCollectionFromStart()
+                            background: Rectangle {
+                                radius: 7
+                                color: playCollectionBtn.hovered ? root.pal.accent : root.pal.accentSoft
+                                border.color: root.pal.accentBorder
+                                border.width: 1
+                                implicitHeight: 28
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: playCollectionBtn.hovered ? root.pal.accentText : root.pal.accent
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                leftPadding: 10
+                                rightPadding: 10
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        // Delete current playlist
+                        Button {
+                            id: deletePlBtn
+                            visible: bridge.viewMode === "playlist" && bridge.selectedPlaylistId > 0
+                            text: "Delete"
+                            onClicked: bridge.deletePlaylist(bridge.selectedPlaylistId)
+                            background: Rectangle {
+                                radius: 7
+                                color: deletePlBtn.hovered ? root.pal.controlHover : "transparent"
+                                implicitHeight: 28
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: deletePlBtn.hovered ? "#F87171" : root.pal.textMuted
+                                font.pixelSize: 11
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        // Clear upcoming queue
+                        Button {
+                            id: clearQueueBtn
+                            visible: bridge.viewMode === "queue" && bridge.queueTracks.length > 1
+                            text: "Clear upcoming"
+                            onClicked: bridge.clearUpcomingQueue()
+                            background: Rectangle {
+                                radius: 7
+                                color: clearQueueBtn.hovered ? root.pal.controlHover : "transparent"
+                                implicitHeight: 28
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: clearQueueBtn.hovered ? root.pal.accent : root.pal.textMuted
+                                font.pixelSize: 11
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
                             }
                         }
 
@@ -2539,13 +3060,12 @@ ApplicationWindow {
                                             y: dotsGlyph.height + 6
                                             x: -width + dotsGlyph.width
 
-                                            background: Rectangle {
-                                                implicitWidth: 144
-                                                radius: 8
-                                                color: root.pal.windowBg
-                                                border.color: root.pal.rimLight
-                                                border.width: 1
-                                            }
+                                            background: FrostedGlassBg {
+                                    implicitWidth: 164
+                                    radius: 10
+                                    active: albumMenu.visible
+                                    tintOpacity: 0.60
+                                }
 
                                             MenuItem {
                                                 text: "View album"
@@ -2618,6 +3138,23 @@ ApplicationWindow {
                                                     verticalAlignment: Text.AlignVCenter
                                                 }
                                             }
+
+                                MenuItem {
+                                    id: addAlbPlItem
+                                    text: "Add to playlist"
+                                    onTriggered: playlistPickerPopup.openForAlbum(modelData.artist, modelData.album)
+                                    background: Rectangle {
+                                        color: parent.highlighted ? root.pal.accentSoft : "transparent"
+                                        radius: 6
+                                    }
+                                    contentItem: Text {
+                                        text: addAlbPlItem.text
+                                        color: parent.highlighted ? root.pal.accent : root.pal.textPrimary
+                                        font.pixelSize: 12
+                                        leftPadding: 10
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
 
                                             MenuItem {
                                                 text: "Open folder"
@@ -2738,6 +3275,8 @@ ApplicationWindow {
                             model: bridge.selectedAlbumTracks
 
                             delegate: Rectangle {
+                                id: albumTrackRow
+                                readonly property string trackPath: modelData.path
                                 readonly property bool isCurrent: modelData.path === bridge.currentTrackPath
                                 readonly property bool isPlayingThis: isCurrent && bridge.isPlaying
                                 width: albumTrackList.width
@@ -2816,6 +3355,53 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                     }
 
+                                    // Heart toggle per track
+                                    Item {
+                                        Layout.preferredWidth: 24
+                                        Layout.preferredHeight: 24
+                                        opacity: (Boolean(modelData.isFavorite) || trackMouse.containsMouse || rowFavMouse.containsMouse) ? 1.0 : 0.0
+                                        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: Boolean(modelData.isFavorite) ? "♥" : "♡"
+                                            color: Boolean(modelData.isFavorite) ? root.pal.accent : (rowFavMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted)
+                                            font.pixelSize: 13
+                                        }
+
+                                        MouseArea {
+                                            id: rowFavMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: bridge.toggleFavorite(modelData.path)
+                                        }
+                                    }
+
+                                    // Add to playlist (+)
+                                    Item {
+                                        id: albumRowPlBtn
+                                        Layout.preferredWidth: 24
+                                        Layout.preferredHeight: 24
+                                        opacity: (trackMouse.containsMouse || rowPlMouse.containsMouse || (playlistPickerPopup.opened && playlistPickerPopup.mode === "track" && playlistPickerPopup.targetTrackPath === albumTrackRow.trackPath)) ? 1.0 : 0.0
+                                        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "+"
+                                            color: rowPlMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                            font.pixelSize: 15
+                                        }
+
+                                        MouseArea {
+                                            id: rowPlMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: playlistPickerPopup.openForTrack(albumRowPlBtn, albumTrackRow.trackPath, modelData.title)
+                                        }
+                                    }
+
                                     Label {
                                         text: modelData.hasLyrics ? "LRC" : ""
                                         color: isCurrent ? root.pal.accent : root.pal.textDim
@@ -2832,6 +3418,217 @@ ApplicationWindow {
                             }
                         }
                     }
+                    // Favorites & Local Playlist Tracklist View
+                    ListView {
+                        id: collectionTrackList
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: bridge.viewMode === "favorites" || bridge.viewMode === "playlist"
+                        opacity: visible ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        clip: true
+                        spacing: 4
+                        model: bridge.collectionTracks
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: bridge.viewMode === "favorites"
+                                ? "No favorite tracks yet. Click ♥ on any track to save it here."
+                                : "This playlist is empty. Use + on any track in an album to add it."
+                            color: root.pal.textDim
+                            font.pixelSize: 12
+                            visible: bridge.collectionTracks.length === 0
+                        }
+
+                        delegate: Rectangle {
+                            id: cRow
+                            readonly property bool isCurrent: modelData.path === bridge.currentTrackPath
+                            readonly property bool isPlayingThis: isCurrent && bridge.isPlaying
+                            property bool dragging: false
+                            property real dragOffsetY: 0
+                            width: collectionTrackList.width
+                            height: 50
+                            radius: 8
+                            z: dragging ? 20 : 0
+                            transform: Translate { y: cRow.dragOffsetY }
+                            color: dragging
+                                ? root.pal.controlHover
+                                : (isCurrent
+                                    ? root.pal.accentSoft
+                                    : (cMouse.containsMouse ? root.pal.controlHover : "transparent"))
+                            border.color: (dragging || isCurrent)
+                                ? root.pal.accentBorder
+                                : (cMouse.containsMouse ? root.pal.hairline : "transparent")
+                            border.width: 1
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            MouseArea {
+                                id: cMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: bridge.playCollectionTrack(modelData.index)
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 12
+                                spacing: 10
+
+                                TrackCoverTile {
+                                    Layout.preferredWidth: 36
+                                    Layout.preferredHeight: 36
+                                    source: modelData.coverUrl || ""
+                                    isCurrent: cRow.isCurrent
+                                    isPlaying: cRow.isPlayingThis
+                                    size: 36
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    MarqueeText {
+                                        text: modelData.title
+                                        color: isCurrent ? root.pal.accent : root.pal.textPrimary
+                                        fontWeight: isCurrent ? Font.DemiBold : Font.Normal
+                                        fontPixelSize: 13
+                                        active: isCurrent || cMouse.containsMouse
+                                        Layout.fillWidth: true
+                                    }
+                                    MarqueeText {
+                                        text: modelData.artist + " • " + modelData.album
+                                        color: root.pal.textMuted
+                                        fontPixelSize: 11
+                                        active: cMouse.containsMouse
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Item {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: Boolean(modelData.isFavorite) ? "♥" : "♡"
+                                        color: Boolean(modelData.isFavorite) ? root.pal.accent : root.pal.textDim
+                                        font.pixelSize: 13
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.toggleFavorite(modelData.path)
+                                    }
+                                }
+
+                                // Add-to-Playlist (+) button
+                                Item {
+                                    id: cRowPlBtn
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    opacity: (cMouse.containsMouse || cPlMouse.containsMouse || (playlistPickerPopup.opened && playlistPickerPopup.mode === "track" && playlistPickerPopup.targetTrackPath === modelData.path)) ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "+"
+                                        color: cPlMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                        font.pixelSize: 15
+                                    }
+
+                                    MouseArea {
+                                        id: cPlMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: playlistPickerPopup.openForTrack(cRowPlBtn, modelData.path, modelData.title)
+                                    }
+                                }
+
+                                Label {
+                                    text: modelData.duration > 0 ? root.formatTime(modelData.duration * 1000) : "--:--"
+                                    color: root.pal.textMuted
+                                    font.pixelSize: 11
+                                }
+
+                                // Drag handle for local playlist reordering
+                                Item {
+                                    Layout.preferredWidth: 22
+                                    Layout.preferredHeight: 28
+                                    visible: bridge.viewMode === "playlist"
+                                    opacity: (cMouse.containsMouse || cDragMouse.containsMouse || cRow.dragging) ? 1.0 : 0.35
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "⠿"
+                                        color: (cDragMouse.containsMouse || cRow.dragging) ? root.pal.accent : root.pal.textMuted
+                                        font.pixelSize: 14
+                                    }
+
+                                    MouseArea {
+                                        id: cDragMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: cRow.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        property real startSceneY: 0
+                                        onPressed: function(mouse) {
+                                            startSceneY = mapToItem(collectionTrackList, 0, mouse.y).y
+                                            cRow.dragging = true
+                                            cRow.dragOffsetY = 0
+                                            collectionTrackList.interactive = false
+                                        }
+                                        onPositionChanged: function(mouse) {
+                                            if (!cRow.dragging) return
+                                            var curY = mapToItem(collectionTrackList, 0, mouse.y).y
+                                            cRow.dragOffsetY = curY - startSceneY
+                                        }
+                                        onReleased: {
+                                            if (!cRow.dragging) return
+                                            var deltaRows = Math.round(cRow.dragOffsetY / 54)
+                                            cRow.dragging = false
+                                            cRow.dragOffsetY = 0
+                                            collectionTrackList.interactive = true
+                                            if (deltaRows !== 0) {
+                                                var targetIdx = Math.max(0, Math.min(bridge.collectionTracks.length - 1, modelData.index + deltaRows))
+                                                if (targetIdx !== modelData.index) {
+                                                    bridge.movePlaylistTrack(bridge.selectedPlaylistId, modelData.index, targetIdx)
+                                                }
+                                            }
+                                        }
+                                        onCanceled: {
+                                            cRow.dragging = false
+                                            cRow.dragOffsetY = 0
+                                            collectionTrackList.interactive = true
+                                        }
+                                    }
+                                }
+
+                                Item {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    visible: bridge.viewMode === "playlist"
+                                    opacity: (cMouse.containsMouse || rmPlMouse.containsMouse) ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "✕"
+                                        color: rmPlMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                        font.pixelSize: 11
+                                    }
+                                    MouseArea {
+                                        id: rmPlMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.removeTrackFromPlaylist(bridge.selectedPlaylistId, modelData.path)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Queue / Up Next View (replaces main library pane)
                     ListView {
                         id: queueListView
@@ -2853,19 +3650,26 @@ ApplicationWindow {
                         }
 
                         delegate: Rectangle {
+                            id: qRow
                             readonly property bool isCurrent: Boolean(modelData.isCurrent)
+                            readonly property bool isPast: Boolean(modelData.isPast)
                             readonly property bool isPlayingThis: isCurrent && bridge.isPlaying
+                            property bool dragging: false
+                            property real dragOffsetY: 0
                             width: queueListView.width
                             height: 52
                             radius: 8
-                            color: isCurrent
-                                ? root.pal.accentSoft
-                                : (qMouse.containsMouse ? root.pal.controlHover : "transparent")
-                            border.color: isCurrent
+                            z: dragging ? 20 : 0
+                            transform: Translate { y: qRow.dragOffsetY }
+                            color: dragging
+                                ? root.pal.controlHover
+                                : (isCurrent
+                                    ? root.pal.accentSoft
+                                    : (qMouse.containsMouse ? root.pal.controlHover : "transparent"))
+                            border.color: (dragging || isCurrent)
                                 ? root.pal.accentBorder
                                 : (qMouse.containsMouse ? root.pal.hairline : "transparent")
                             border.width: 1
-
                             Behavior on color { ColorAnimation { duration: 120 } }
 
                             MouseArea {
@@ -2879,45 +3683,32 @@ ApplicationWindow {
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 10
-                                anchors.rightMargin: 12
+                                anchors.rightMargin: 10
                                 spacing: 10
 
-                                Item {
+                                TrackCoverTile {
                                     Layout.preferredWidth: 36
                                     Layout.preferredHeight: 36
-
-                                    RoundedCover {
-                                        anchors.fill: parent
-                                        source: modelData.coverUrl
-                                        radius: 6
-                                        iconSize: 14
-                                    }
-
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: 6
-                                        color: "#9910131A"
-                                        visible: qMouse.containsMouse || isCurrent
-
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: isPlayingThis ? "󰏤" : "󰐊"
-                                            color: isCurrent ? root.pal.accent : root.pal.textPrimary
-                                            font.pixelSize: 14
-                                        }
-                                    }
+                                    source: modelData.coverUrl || ""
+                                    isCurrent: qRow.isCurrent
+                                    isPlaying: qRow.isPlayingThis
+                                    size: 36
+                                    opacity: qRow.isPast && !qMouse.containsMouse ? 0.65 : 1.0
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
                                 }
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 2
+                                    opacity: qRow.isPast && !qMouse.containsMouse ? 0.68 : 1.0
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
 
                                     MarqueeText {
                                         text: modelData.title
-                                        color: isCurrent ? root.pal.accent : root.pal.textPrimary
-                                        fontWeight: isCurrent ? Font.DemiBold : Font.Normal
+                                        color: qRow.isCurrent ? root.pal.accent : root.pal.textPrimary
+                                        fontWeight: qRow.isCurrent ? Font.DemiBold : Font.Normal
                                         fontPixelSize: 13
-                                        active: isCurrent || qMouse.containsMouse
+                                        active: qRow.isCurrent || qMouse.containsMouse
                                         Layout.fillWidth: true
                                     }
 
@@ -2930,27 +3721,133 @@ ApplicationWindow {
                                     }
                                 }
 
+                                // Aligned Heart toggle
+                                Item {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    opacity: (Boolean(modelData.isFavorite) || qMouse.containsMouse || qFavMouse.containsMouse) ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: Boolean(modelData.isFavorite) ? "♥" : "♡"
+                                        color: Boolean(modelData.isFavorite) ? root.pal.accent : (qFavMouse.containsMouse ? root.pal.textPrimary : root.pal.textMuted)
+                                        font.pixelSize: 13
+                                    }
+
+                                    MouseArea {
+                                        id: qFavMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: bridge.toggleFavorite(modelData.path)
+                                    }
+                                }
+
+                                // Aligned Add-to-Playlist (+) button
+                                Item {
+                                    id: qRowPlBtn
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    opacity: (qMouse.containsMouse || qPlMouse.containsMouse || (playlistPickerPopup.opened && playlistPickerPopup.mode === "track" && playlistPickerPopup.targetTrackPath === modelData.path)) ? 1.0 : 0.0
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "+"
+                                        color: qPlMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                        font.pixelSize: 15
+                                    }
+
+                                    MouseArea {
+                                        id: qPlMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: playlistPickerPopup.openForTrack(qRowPlBtn, modelData.path, modelData.title)
+                                    }
+                                }
+
+                                // Fixed-width LRC badge slot
                                 Label {
+                                    Layout.preferredWidth: 26
+                                    horizontalAlignment: Text.AlignRight
                                     text: modelData.hasLyrics ? "LRC" : ""
-                                    color: isCurrent ? root.pal.accent : root.pal.textDim
+                                    color: qRow.isCurrent ? root.pal.accent : root.pal.textDim
                                     font.pixelSize: 10
                                     font.weight: Font.DemiBold
                                 }
 
+                                // Fixed-width duration slot
                                 Label {
+                                    Layout.preferredWidth: 40
+                                    horizontalAlignment: Text.AlignRight
                                     text: modelData.duration > 0 ? root.formatTime(modelData.duration * 1000) : "--:--"
-                                    color: root.pal.textMuted
+                                    color: qRow.isCurrent ? root.pal.textPrimary : root.pal.textMuted
                                     font.pixelSize: 11
                                 }
 
+                                // Drag handle present on ALL rows
+                                Item {
+                                    Layout.preferredWidth: 22
+                                    Layout.preferredHeight: 28
+                                    opacity: (qMouse.containsMouse || qDragMouse.containsMouse || qRow.dragging) ? 1.0 : 0.35
+                                    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "⠿"
+                                        color: (qDragMouse.containsMouse || qRow.dragging) ? root.pal.accent : root.pal.textMuted
+                                        font.pixelSize: 14
+                                    }
+
+                                    MouseArea {
+                                        id: qDragMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: qRow.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        property real startSceneY: 0
+                                        onPressed: function(mouse) {
+                                            startSceneY = mapToItem(queueListView, 0, mouse.y).y
+                                            qRow.dragging = true
+                                            qRow.dragOffsetY = 0
+                                            queueListView.interactive = false
+                                        }
+                                        onPositionChanged: function(mouse) {
+                                            if (!qRow.dragging) return
+                                            var curY = mapToItem(queueListView, 0, mouse.y).y
+                                            qRow.dragOffsetY = curY - startSceneY
+                                        }
+                                        onReleased: {
+                                            if (!qRow.dragging) return
+                                            var deltaRows = Math.round(qRow.dragOffsetY / 56)
+                                            qRow.dragging = false
+                                            qRow.dragOffsetY = 0
+                                            queueListView.interactive = true
+                                            if (deltaRows !== 0) {
+                                                var targetQ = Math.max(0, Math.min(bridge.queueTracks.length - 1, modelData.queueIndex + deltaRows))
+                                                if (targetQ !== modelData.queueIndex) {
+                                                    bridge.moveQueueItem(modelData.queueIndex, targetQ)
+                                                }
+                                            }
+                                        }
+                                        onCanceled: {
+                                            qRow.dragging = false
+                                            qRow.dragOffsetY = 0
+                                            queueListView.interactive = true
+                                        }
+                                    }
+                                }
+
+                                // Fixed-width remove slot
                                 Item {
                                     Layout.preferredWidth: 24
                                     Layout.preferredHeight: 24
-                                    visible: !isCurrent
 
                                     Rectangle {
                                         anchors.fill: parent
                                         radius: 6
+                                        visible: !qRow.isCurrent
                                         color: rmMouse.containsMouse ? root.pal.controlHover : "transparent"
                                         opacity: (qMouse.containsMouse || rmMouse.containsMouse) ? 1.0 : 0.0
                                         Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -2961,14 +3858,15 @@ ApplicationWindow {
                                             color: rmMouse.containsMouse ? root.pal.accent : root.pal.textMuted
                                             font.pixelSize: 11
                                         }
-                                    }
 
-                                    MouseArea {
-                                        id: rmMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: bridge.removeFromQueue(modelData.queueIndex)
+                                        MouseArea {
+                                            id: rmMouse
+                                            anchors.fill: parent
+                                            enabled: !qRow.isCurrent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: bridge.removeFromQueue(modelData.queueIndex)
+                                        }
                                     }
                                 }
                             }
@@ -3416,6 +4314,107 @@ ApplicationWindow {
                     spacing: 6
 
                     Item { Layout.fillWidth: true }
+
+                    // Favorite Current Track Toggle
+                    Item {
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: (bridge.currentTrackPath !== "" && favBtnMouse.containsMouse) ? root.pal.controlHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: bridge.isCurrentFavorite ? "♥" : "♡"
+                                color: bridge.isCurrentFavorite
+                                    ? root.pal.accent
+                                    : (favBtnMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary)
+                                opacity: bridge.currentTrackPath !== "" ? 1.0 : 0.32
+                                font.pixelSize: 15
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                        }
+
+                        MouseArea {
+                            id: favBtnMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: bridge.currentTrackPath !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: bridge.toggleCurrentFavorite()
+                        }
+
+                        ToolTip {
+                            id: favToolTip
+                            visible: favBtnMouse.containsMouse && bridge.currentTrackPath !== ""
+                            delay: 250
+                            text: bridge.isCurrentFavorite ? "Remove from Favorites" : "Add to Favorites"
+                            background: Rectangle {
+                                radius: 6
+                                color: root.pal.windowBg
+                                border.color: root.pal.rimLight
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: favToolTip.text
+                                color: root.pal.textPrimary
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+
+                    // Add Current Track to Playlist (+)
+                    Item {
+                        id: bottomPlBtn
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: (bridge.currentTrackPath !== "" && bottomPlMouse.containsMouse) ? root.pal.controlHover : "transparent"
+                            Behavior on color { ColorAnimation { duration: 120 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "+"
+                                color: (playlistPickerPopup.opened && playlistPickerPopup.mode === "track" && playlistPickerPopup.targetTrackPath === bridge.currentTrackPath)
+                                    ? root.pal.accent
+                                    : (bottomPlMouse.containsMouse ? root.pal.textPrimary : root.pal.textSecondary)
+                                opacity: bridge.currentTrackPath !== "" ? 1.0 : 0.32
+                                font.pixelSize: 18
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                        }
+
+                        MouseArea {
+                            id: bottomPlMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: bridge.currentTrackPath !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: playlistPickerPopup.openForTrack(bottomPlBtn, bridge.currentTrackPath, bridge.currentTitle)
+                        }
+
+                        ToolTip {
+                            id: bottomPlToolTip
+                            visible: bottomPlMouse.containsMouse && bridge.currentTrackPath !== ""
+                            delay: 250
+                            text: "Add to playlist"
+                            background: Rectangle {
+                                radius: 6
+                                color: root.pal.windowBg
+                                border.color: root.pal.rimLight
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: bottomPlToolTip.text
+                                color: root.pal.textPrimary
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
 
                     // Synced Lyrics Toggle / On-Demand LRCLIB Fetch
                     Item {

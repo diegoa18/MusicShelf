@@ -338,6 +338,8 @@ class MusicShelfBridge(QObject):
     scrobbleChanged = Signal()
     refreshingChanged = Signal()
     eqChanged = Signal()
+    favoritesChanged = Signal()
+    playlistsChanged = Signal()
     _connectivityResult = Signal(bool)
 
     def __init__(
@@ -375,6 +377,11 @@ class MusicShelfBridge(QObject):
         self._selected_album_badge = ""
         self._selected_album_cover = ""
         self._selected_album_tracks: list[dict[str, Any]] = []
+        self._favorite_paths: set[str] = set()
+        self._playlists: list[dict[str, Any]] = []
+        self._selected_playlist_id: int = -1
+        self._selected_playlist_name: str = ""
+        self._collection_tracks: list[dict[str, Any]] = []
 
         self._palette = GlassPalette()
         self._lyric_lines: list[LyricLine] = []
@@ -437,6 +444,8 @@ class MusicShelfBridge(QObject):
             "year": t.year or 0,
             "duration": t.duration or 0,
             "hasLyrics": t.lrc_path is not None,
+            "isFavorite": str(t.path) in self._favorite_paths,
+            "coverUrl": self._cover_url_for_track(t),
         }
 
     def _build_shuffled_tail(self, exclude_paths: set[Path]) -> list[LibraryTrack]:
@@ -555,6 +564,31 @@ class MusicShelfBridge(QObject):
             self._selected_album_cover = ""
             self._selected_album_year = 0
             self._selected_album_badge = ""
+
+        if self._view_mode == "favorites":
+            fav_items = self._index.list_favorites()
+            if self._search_query:
+                q = self._search_query.lower()
+                fav_items = [
+                    t for t in fav_items
+                    if q in t.title.lower() or q in t.artist.lower() or q in t.album.lower()
+                ]
+            self._collection_tracks = [
+                self._serialize_track(t, i) for i, t in enumerate(fav_items)
+            ]
+        elif self._view_mode == "playlist" and self._selected_playlist_id > 0:
+            pl_items = self._index.list_playlist_tracks(self._selected_playlist_id)
+            if self._search_query:
+                q = self._search_query.lower()
+                pl_items = [
+                    t for t in pl_items
+                    if q in t.title.lower() or q in t.artist.lower() or q in t.album.lower()
+                ]
+            self._collection_tracks = [
+                self._serialize_track(t, i) for i, t in enumerate(pl_items)
+            ]
+        else:
+            self._collection_tracks = []
 
     # --- Theme ---
 
@@ -694,8 +728,12 @@ class MusicShelfBridge(QObject):
             except MusicShelfError:
                 pass
         self._all_tracks = self._index.list_tracks()
+        self._favorite_paths = self._index.list_favorite_paths()
+        self._playlists = self._index.list_playlists()
         self._rebuild_albums_and_views()
         self.tracksChanged.emit()
+        self.favoritesChanged.emit()
+        self.playlistsChanged.emit()
         self.viewChanged.emit()
 
     @Property(bool, notify=refreshingChanged)
@@ -801,26 +839,26 @@ class MusicShelfBridge(QObject):
 
     @Property(list, notify=queueChanged)
     def queueTracks(self) -> list[dict[str, Any]]:
-        if not self._queue or self._current_queue_index < 0:
+        if not self._queue:
             return []
         result: list[dict[str, Any]] = []
-        for q_idx in range(self._current_queue_index, len(self._queue)):
-            t = self._queue[q_idx]
+        for idx, t in enumerate(self._queue):
             result.append(
                 {
-                    "queueIndex": q_idx,
+                    "queueIndex": idx,
                     "path": str(t.path),
                     "title": t.title,
                     "artist": t.artist,
                     "album": t.album,
-                    "duration": t.duration or 0,
+                    "duration": t.duration,
                     "hasLyrics": t.lrc_path is not None,
+                    "isFavorite": str(t.path) in self._favorite_paths,
                     "coverUrl": self._cover_url_for_track(t),
-                    "isCurrent": q_idx == self._current_queue_index,
+                    "isCurrent": idx == self._current_queue_index,
+                    "isPast": idx < self._current_queue_index,
                 }
             )
         return result
-
     @Slot(int)
     def playQueueIndex(self, queue_index: int) -> None:
         if not (0 <= queue_index < len(self._queue)):
@@ -834,12 +872,237 @@ class MusicShelfBridge(QObject):
 
     @Slot(int)
     def removeFromQueue(self, queue_index: int) -> None:
-        if self._current_queue_index < 0:
+        if not (0 <= queue_index < len(self._queue)):
             return
-        if queue_index <= self._current_queue_index or queue_index >= len(self._queue):
+        if queue_index == self._current_queue_index:
             return
         self._queue.pop(queue_index)
+        if queue_index < self._current_queue_index:
+            self._current_queue_index -= 1
+        self._sync_gapless_next()
         self.queueChanged.emit()
+    @Slot(int, int)
+    def moveQueueItem(self, from_index: int, to_index: int) -> None:
+        n = len(self._queue)
+        if not (0 <= from_index < n and 0 <= to_index < n) or from_index == to_index:
+            return
+        item = self._queue.pop(from_index)
+        self._queue.insert(to_index, item)
+        if from_index == self._current_queue_index:
+            self._current_queue_index = to_index
+        elif from_index < self._current_queue_index <= to_index:
+            self._current_queue_index -= 1
+        elif to_index <= self._current_queue_index < from_index:
+            self._current_queue_index += 1
+        self._sync_gapless_next()
+        self.queueChanged.emit()
+    @Slot()
+    def clearUpcomingQueue(self) -> None:
+        if self._current_queue_index < 0 or self._current_queue_index + 1 >= len(self._queue):
+            return
+        self._queue = self._queue[: self._current_queue_index + 1]
+        self._sync_gapless_next()
+        self.queueChanged.emit()
+
+    # --- Favorites & Local Playlists ---
+
+    @Property(bool, notify=favoritesChanged)
+    def isCurrentFavorite(self) -> bool:
+        if self._current_track is None:
+            return False
+        return str(self._current_track.path) in self._favorite_paths
+
+    @Property(int, notify=favoritesChanged)
+    def favoritesCount(self) -> int:
+        return len(self._favorite_paths)
+
+    @Property(list, notify=playlistsChanged)
+    def playlists(self) -> list[dict[str, Any]]:
+        return self._playlists
+
+    @Property(int, notify=viewChanged)
+    def selectedPlaylistId(self) -> int:
+        return self._selected_playlist_id
+
+    @Property(str, notify=viewChanged)
+    def selectedPlaylistName(self) -> str:
+        return self._selected_playlist_name
+
+    @Property(list, notify=tracksChanged)
+    def collectionTracks(self) -> list[dict[str, Any]]:
+        return self._collection_tracks
+
+    @Slot()
+    def toggleCurrentFavorite(self) -> None:
+        if self._current_track is None:
+            return
+        self.toggleFavorite(str(self._current_track.path))
+
+    @Slot(str)
+    def toggleFavorite(self, track_path: str) -> None:
+        if not track_path:
+            return
+        added = self._index.toggle_favorite(track_path)
+        if added:
+            self._favorite_paths.add(track_path)
+        else:
+            self._favorite_paths.discard(track_path)
+        self._rebuild_albums_and_views()
+        self.favoritesChanged.emit()
+        self.tracksChanged.emit()
+        self.queueChanged.emit()
+
+    @Slot()
+    def openFavoritesView(self) -> None:
+        self._view_mode = "favorites"
+        self._selected_artist = ""
+        self._selected_album = ""
+        self._selected_album_artist = ""
+        self._selected_playlist_id = -1
+        self._selected_playlist_name = ""
+        self._rebuild_albums_and_views()
+        self.viewChanged.emit()
+        self.tracksChanged.emit()
+
+    @Slot(str)
+    def createPlaylist(self, name: str) -> None:
+        pl_id = self._index.create_playlist(name)
+        if pl_id is None:
+            return
+        self._playlists = self._index.list_playlists()
+        self.playlistsChanged.emit()
+
+    @Slot(int)
+    def deletePlaylist(self, playlist_id: int) -> None:
+        self._index.delete_playlist(playlist_id)
+        self._playlists = self._index.list_playlists()
+        self.playlistsChanged.emit()
+        if self._view_mode == "playlist" and self._selected_playlist_id == playlist_id:
+            self.showAllAlbums()
+
+    @Slot(int, str)
+    def addTrackToPlaylist(self, playlist_id: int, track_path: str) -> None:
+        if not track_path or playlist_id <= 0:
+            return
+        self._index.add_to_playlist(playlist_id, track_path)
+        self._playlists = self._index.list_playlists()
+        if self._view_mode == "playlist" and self._selected_playlist_id == playlist_id:
+            self._rebuild_albums_and_views()
+            self.tracksChanged.emit()
+        self.playlistsChanged.emit()
+
+    @Slot(int, str)
+    def removeTrackFromPlaylist(self, playlist_id: int, track_path: str) -> None:
+        if not track_path or playlist_id <= 0:
+            return
+        self._index.remove_from_playlist(playlist_id, track_path)
+        self._playlists = self._index.list_playlists()
+        if self._view_mode == "playlist" and self._selected_playlist_id == playlist_id:
+            self._rebuild_albums_and_views()
+            self.tracksChanged.emit()
+        self.playlistsChanged.emit()
+
+    @Slot(int, int, int)
+    def movePlaylistTrack(
+        self, playlist_id: int, from_index: int, to_index: int
+    ) -> None:
+        if playlist_id <= 0 or from_index == to_index:
+            return
+        self._index.move_playlist_track(playlist_id, from_index, to_index)
+        if self._view_mode == "playlist" and self._selected_playlist_id == playlist_id:
+            self._rebuild_albums_and_views()
+            self.tracksChanged.emit()
+
+
+    def _tracks_for_album(self, artist: str, album: str) -> list[LibraryTrack]:
+        return [
+            t
+            for t in self._all_tracks
+            if t.album == album
+            and (t.artist == artist or getattr(t, "album_artist", "") == artist)
+        ]
+
+    @Slot(int, str, str)
+    def addAlbumToPlaylist(self, playlist_id: int, artist: str, album: str) -> None:
+        if playlist_id <= 0:
+            return
+        tracks = self._tracks_for_album(artist, album)
+        if not tracks:
+            return
+        self._index.add_many_to_playlist(playlist_id, [t.path for t in tracks])
+        self._playlists = self._index.list_playlists()
+        if self._view_mode == "playlist" and self._selected_playlist_id == playlist_id:
+            self._rebuild_albums_and_views()
+            self.tracksChanged.emit()
+        self.playlistsChanged.emit()
+
+    @Slot(str, str)
+    def createPlaylistAndAddTrack(self, name: str, track_path: str) -> None:
+        pl_id = self._index.create_playlist(name)
+        if pl_id is None:
+            return
+        if track_path:
+            self._index.add_to_playlist(pl_id, track_path)
+        self._playlists = self._index.list_playlists()
+        if self._view_mode == "playlist" and self._selected_playlist_id == pl_id:
+            self._rebuild_albums_and_views()
+            self.tracksChanged.emit()
+        self.playlistsChanged.emit()
+
+    @Slot(str, str, str)
+    def createPlaylistAndAddAlbum(self, name: str, artist: str, album: str) -> None:
+        pl_id = self._index.create_playlist(name)
+        if pl_id is None:
+            return
+        tracks = self._tracks_for_album(artist, album)
+        if tracks:
+            self._index.add_many_to_playlist(pl_id, [t.path for t in tracks])
+        self._playlists = self._index.list_playlists()
+        if self._view_mode == "playlist" and self._selected_playlist_id == pl_id:
+            self._rebuild_albums_and_views()
+            self.tracksChanged.emit()
+        self.playlistsChanged.emit()
+
+    @Slot(int)
+    def openPlaylistView(self, playlist_id: int) -> None:
+        match = next((pl for pl in self._playlists if pl["id"] == playlist_id), None)
+        if match is None:
+            return
+        self._view_mode = "playlist"
+        self._selected_playlist_id = int(playlist_id)
+        self._selected_playlist_name = str(match["name"])
+        self._selected_artist = ""
+        self._selected_album = ""
+        self._selected_album_artist = ""
+        self._rebuild_albums_and_views()
+        self.viewChanged.emit()
+        self.tracksChanged.emit()
+
+    def _current_collection_library_tracks(self) -> list[LibraryTrack]:
+        if self._view_mode == "favorites":
+            return self._index.list_favorites()
+        if self._view_mode == "playlist" and self._selected_playlist_id > 0:
+            return self._index.list_playlist_tracks(self._selected_playlist_id)
+        return []
+
+    @Slot(int)
+    def playCollectionTrack(self, index: int) -> None:
+        items = self._current_collection_library_tracks()
+        if not (0 <= index < len(items)):
+            return
+        target = items[index]
+        if self._current_track is not None and self._current_track.path == target.path:
+            self.togglePlayPause()
+            return
+        self._queue = list(items)
+        self._current_queue_index = index
+        self._queue_context_album = None
+        self._start_track(target)
+        self.queueChanged.emit()
+
+    @Slot()
+    def playCollectionFromStart(self) -> None:
+        self.playCollectionTrack(0)
 
     @Slot(str, str)
     def playAlbumNext(self, album: str, artist: str) -> None:
@@ -974,6 +1237,7 @@ class MusicShelfBridge(QObject):
         idx = order.index(self._repeat_mode) if self._repeat_mode in order else 0
         self._repeat_mode = order[(idx + 1) % len(order)]
         self._sync_gapless_next()
+        self.favoritesChanged.emit()
         self.playbackChanged.emit()
 
     @Slot(str)
@@ -989,8 +1253,8 @@ class MusicShelfBridge(QObject):
             position_ms=self._player.position_ms,
             volume=self._player.volume,
             repeat_mode=self._repeat_mode,
-            queue_paths=[str(t.path) for t in self._queue],
-            queue_index=self._current_queue_index,
+            queue_paths=[],
+            queue_index=-1,
             replaygain_mode=self._replaygain_mode,
             gapless=self._gapless_enabled,
         )
