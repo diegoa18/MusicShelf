@@ -115,3 +115,25 @@ def test_add_many_to_playlist_preserves_order_and_skips_duplicates(tmp_path: Pat
             track1,
             track3,
         ]
+
+
+def test_search_tracks_and_listening_stats(tmp_path: Path) -> None:
+    music_dir = tmp_path / "Music"
+    t1 = _create_track(music_dir, "Parannoul", "After the Night", "01 - Polaris.m4a")
+    t2 = _create_track(music_dir, "Unwound", "Leaves Turn Inside You", "01 - Radio Gra.m4a")
+
+    with LibraryIndex(tmp_path / "lib.db") as index:
+        index.scan(music_dir)
+        found = index.search_tracks("polaris")
+        assert [t.path for t in found] == [t1]
+
+        tracks = {t.path: t for t in index.list_tracks()}
+        index.record_play(tracks[t1])
+        index.record_play(tracks[t1])
+        index.record_play(tracks[t2])
+
+        stats = index.get_listening_stats(days=30)
+        assert stats["totalPlays"] == 3
+        assert stats["uniqueTracks"] == 2
+        assert stats["topArtists"][0] == {"artist": "Parannoul", "plays": 2}
+        assert stats["topTracks"][0]["path"] == str(t1)

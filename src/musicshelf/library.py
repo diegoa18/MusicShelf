@@ -48,6 +48,17 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
     PRIMARY KEY (playlist_id, track_path),
     FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS play_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    track_path TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT NOT NULL,
+    title TEXT NOT NULL,
+    played_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_play_history_time ON play_history(played_at);
 """
 
 
@@ -509,3 +520,102 @@ class LibraryIndex:
                 next_pos += 1
                 added += 1
         return added
+
+    # --- Global Track Search ---
+
+    def search_tracks(self, query: str, limit: int = 12) -> list[LibraryTrack]:
+        q = query.strip()
+        if not q:
+            return []
+        like = f"%{q}%"
+        rows = self._conn.execute(
+            """
+            SELECT * FROM tracks
+            WHERE title LIKE ? COLLATE NOCASE
+               OR artist LIKE ? COLLATE NOCASE
+               OR album LIKE ? COLLATE NOCASE
+            ORDER BY
+                CASE WHEN title LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                artist COLLATE NOCASE,
+                album COLLATE NOCASE,
+                track_number ASC
+            LIMIT ?
+            """,
+            (like, like, like, f"{q}%", int(limit)),
+        ).fetchall()
+        return [_row_to_track(row) for row in rows]
+
+    # --- Local Listening Statistics ---
+
+    def record_play(self, track: LibraryTrack) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO play_history (track_path, artist, album, title, played_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    str(track.path),
+                    track.artist,
+                    track.album,
+                    track.title,
+                    int(time.time()),
+                ),
+            )
+
+    def get_listening_stats(self, days: int = 30) -> dict[str, object]:
+        since = int(time.time()) - int(days) * 86400 if days > 0 else 0
+        where = "WHERE played_at >= ?" if since > 0 else ""
+        params: tuple[object, ...] = (since,) if since > 0 else ()
+
+        totals = self._conn.execute(
+            f"SELECT COUNT(*) AS total_plays, COUNT(DISTINCT track_path) AS unique_tracks "
+            f"FROM play_history {where}",
+            params,
+        ).fetchone()
+
+        top_artists = [
+            {"artist": str(r["artist"]), "plays": int(r["plays"])}
+            for r in self._conn.execute(
+                f"SELECT artist, COUNT(*) AS plays FROM play_history {where} "
+                f"GROUP BY artist ORDER BY plays DESC, artist COLLATE NOCASE LIMIT 8",
+                params,
+            ).fetchall()
+        ]
+
+        top_albums = [
+            {
+                "artist": str(r["artist"]),
+                "album": str(r["album"]),
+                "plays": int(r["plays"]),
+                "samplePath": str(r["sample_path"]),
+            }
+            for r in self._conn.execute(
+                f"SELECT artist, album, COUNT(*) AS plays, MIN(track_path) AS sample_path "
+                f"FROM play_history {where} "
+                f"GROUP BY artist, album ORDER BY plays DESC, album COLLATE NOCASE LIMIT 8",
+                params,
+            ).fetchall()
+        ]
+
+        top_tracks = [
+            {
+                "path": str(r["track_path"]),
+                "title": str(r["title"]),
+                "artist": str(r["artist"]),
+                "album": str(r["album"]),
+                "plays": int(r["plays"]),
+            }
+            for r in self._conn.execute(
+                f"SELECT track_path, title, artist, album, COUNT(*) AS plays "
+                f"FROM play_history {where} "
+                f"GROUP BY track_path ORDER BY plays DESC, title COLLATE NOCASE LIMIT 10",
+                params,
+            ).fetchall()
+        ]
+
+        return {
+            "totalPlays": int(totals["total_plays"]) if totals else 0,
+            "uniqueTracks": int(totals["unique_tracks"]) if totals else 0,
+            "topArtists": top_artists,
+            "topAlbums": top_albums,
+            "topTracks": top_tracks,
+        }
