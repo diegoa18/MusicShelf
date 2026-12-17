@@ -68,3 +68,50 @@ def test_scan_updates_modified_and_prunes_deleted(tmp_path: Path) -> None:
         pruned = index.scan(music_dir)
         assert pruned.removed == 1
         assert index.list_tracks() == []
+
+
+def test_favorites_and_local_playlists(tmp_path: Path) -> None:
+    music_dir = tmp_path / "Music"
+    track1 = _create_track(music_dir, "Artist", "Album", "01 - One.m4a")
+    track2 = _create_track(music_dir, "Artist", "Album", "02 - Two.m4a")
+
+    with LibraryIndex(tmp_path / "lib.db") as index:
+        index.scan(music_dir)
+
+        assert index.toggle_favorite(track1) is True
+        assert [t.path for t in index.list_favorites()] == [track1]
+        assert index.toggle_favorite(track1) is False
+        assert index.list_favorites() == []
+
+        pl_id = index.create_playlist("Night Drive")
+        assert pl_id is not None
+        assert index.add_to_playlist(pl_id, track1) is True
+        assert index.add_to_playlist(pl_id, track2) is True
+        assert [t.path for t in index.list_playlist_tracks(pl_id)] == [track1, track2]
+
+        index.remove_from_playlist(pl_id, track1)
+        assert [t.path for t in index.list_playlist_tracks(pl_id)] == [track2]
+
+        index.delete_playlist(pl_id)
+        assert index.list_playlists() == []
+
+
+def test_add_many_to_playlist_preserves_order_and_skips_duplicates(tmp_path: Path) -> None:
+    music_dir = tmp_path / "Music"
+    track1 = _create_track(music_dir, "Artist", "Album", "01 - One.m4a")
+    track2 = _create_track(music_dir, "Artist", "Album", "02 - Two.m4a")
+    track3 = _create_track(music_dir, "Artist", "Album", "03 - Three.m4a")
+
+    with LibraryIndex(tmp_path / "lib.db") as index:
+        index.scan(music_dir)
+        pl_id = index.create_playlist("Full Album")
+        assert pl_id is not None
+
+        assert index.add_to_playlist(pl_id, track2) is True
+        added = index.add_many_to_playlist(pl_id, [track1, track2, track3])
+        assert added == 2
+        assert [t.path for t in index.list_playlist_tracks(pl_id)] == [
+            track2,
+            track1,
+            track3,
+        ]
