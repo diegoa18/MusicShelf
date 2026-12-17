@@ -1201,7 +1201,7 @@ ApplicationWindow {
             }
         }
 
-        background: FrostedGlassBg { radius: 14; active: eqPopup.visible; tintOpacity: 0.58 }
+        background: FrostedGlassBg { radius: 14; active: eqPopup.visible; tintOpacity: 0.48 }
 
         contentItem: ColumnLayout {
             spacing: 14
@@ -1757,7 +1757,7 @@ ApplicationWindow {
                         border.width: 1
                         implicitHeight: 26
                     }
-                }
+            }
 
                 Button {
                     text: "Save"
@@ -2144,7 +2144,166 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         font.pixelSize: 12
                     }
+                Keys.onDownPressed: function(event) {
+                    if (searchResultsPopup.visible && bridge.searchResults.length > 0) {
+                        searchResultsPopup.selectedIndex = (searchResultsPopup.selectedIndex + 1) % bridge.searchResults.length
+                        srList.positionViewAtIndex(searchResultsPopup.selectedIndex, ListView.Contain)
+                        event.accepted = true
+                    }
                 }
+
+                Keys.onUpPressed: function(event) {
+                    if (searchResultsPopup.visible && bridge.searchResults.length > 0) {
+                        searchResultsPopup.selectedIndex = (searchResultsPopup.selectedIndex - 1 + bridge.searchResults.length) % bridge.searchResults.length
+                        srList.positionViewAtIndex(searchResultsPopup.selectedIndex, ListView.Contain)
+                        event.accepted = true
+                    }
+                }
+
+                onAccepted: {
+                    if (bridge.searchResults.length > 0) {
+                        var idx = Math.max(0, Math.min(searchResultsPopup.selectedIndex, bridge.searchResults.length - 1))
+                        bridge.playTrackByPath(bridge.searchResults[idx].path)
+                        searchResultsPopup.close()
+                        searchInput.focus = false
+                    }
+                }
+
+                Popup {
+                    id: searchResultsPopup
+                    property int selectedIndex: 0
+                    width: Math.min(root.width - 24, Math.max(searchInput.width + 80, 360))
+                    x: searchInput.width - width + 6
+                    y: searchInput.height + 10
+                    padding: 8
+                    modal: false
+                    focus: false
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    visible: searchInput.activeFocus && searchInput.text.trim().length >= 2 && bridge.searchResults.length > 0
+
+                    onVisibleChanged: {
+                        if (visible) selectedIndex = 0
+                    }
+
+                    Connections {
+                        target: bridge
+                        function onTracksChanged() {
+                            searchResultsPopup.selectedIndex = 0
+                        }
+                    }
+
+                    background: FrostedGlassBg {
+                        radius: 12
+                        active: searchResultsPopup.visible
+                        tintOpacity: 0.50
+                    }
+
+                    contentItem: ColumnLayout {
+                        spacing: 4
+
+                        Label {
+                            text: "Tracks (" + bridge.searchResults.length + ") — ↑↓ navigate, Enter to play"
+                            color: root.pal.textMuted
+                            font.pixelSize: 10
+                            Layout.leftMargin: 6
+                            Layout.bottomMargin: 2
+                        }
+
+                        ListView {
+                            id: srList
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(280, bridge.searchResults.length * 46)
+                            clip: true
+                            spacing: 2
+                            model: bridge.searchResults
+
+                            delegate: Rectangle {
+                                readonly property bool isHighlighted: index === searchResultsPopup.selectedIndex || srMouse.containsMouse
+                                width: srList.width
+                                height: 44
+                                radius: 7
+                                color: isHighlighted ? root.pal.accentSoft : "transparent"
+                                border.color: index === searchResultsPopup.selectedIndex ? root.pal.accentBorder : "transparent"
+                                border.width: 1
+                                Behavior on color { ColorAnimation { duration: 100 } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    spacing: 8
+
+                                    RoundedCover {
+                                        Layout.preferredWidth: 32
+                                        Layout.preferredHeight: 32
+                                        source: modelData.coverUrl || ""
+                                        radius: 5
+                                        iconSize: 13
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Label {
+                                            text: modelData.title
+                                            color: isHighlighted ? root.pal.accent : root.pal.textPrimary
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        Label {
+                                            text: modelData.artist + " • " + modelData.album
+                                            color: root.pal.textMuted
+                                            font.pixelSize: 10
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    Label {
+                                        text: modelData.duration > 0 ? root.formatTime(modelData.duration * 1000) : "--:--"
+                                        color: root.pal.textDim
+                                        font.pixelSize: 10
+                                    }
+
+                                    // Quick enqueue button
+                                    Item {
+                                        Layout.preferredWidth: 24
+                                        Layout.preferredHeight: 24
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "󰐑"
+                                            color: srQMouse.containsMouse ? root.pal.accent : root.pal.textMuted
+                                            font.pixelSize: 13
+                                        }
+                                        MouseArea {
+                                            id: srQMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: bridge.enqueueTrackByPath(modelData.path)
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: srMouse
+                                    anchors.fill: parent
+                                    anchors.rightMargin: 28
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: searchResultsPopup.selectedIndex = index
+                                    onClicked: {
+                                        bridge.playTrackByPath(modelData.path)
+                                        searchInput.focus = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
 
             Button {
@@ -2518,7 +2677,9 @@ ApplicationWindow {
                                             ? "Favorites (" + bridge.collectionTracks.length + ")"
                                             : (bridge.viewMode === "playlist"
                                                 ? bridge.selectedPlaylistName + " (" + bridge.collectionTracks.length + ")"
-                                                : bridge.selectedAlbum))))
+                                                : (bridge.viewMode === "stats"
+                                                    ? "Listening Stats"
+                                                    : bridge.selectedAlbum)))))
                             color: root.pal.textPrimary
                             font.weight: Font.DemiBold
                             font.pixelSize: 15
@@ -2739,6 +2900,29 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        // Listening Stats button
+                        Button {
+                            id: statsNavBtn
+                            visible: bridge.viewMode === "albums" && bridge.totalTracks > 0
+                            text: "Stats"
+                            onClicked: bridge.openStatsView()
+                            background: Rectangle {
+                                radius: 7
+                                color: statsNavBtn.hovered ? root.pal.controlHover : "transparent"
+                                implicitHeight: 28
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: statsNavBtn.hovered ? root.pal.textPrimary : root.pal.textSecondary
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
                             }
                         }
 
@@ -3630,6 +3814,328 @@ ApplicationWindow {
                     }
 
                     // Queue / Up Next View (replaces main library pane)
+                    // Local Listening Statistics View
+                    ScrollView {
+                        id: statsScrollView
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: bridge.viewMode === "stats"
+                        opacity: visible ? 1.0 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        clip: true
+                        contentWidth: availableWidth
+
+                        ColumnLayout {
+                            width: statsScrollView.availableWidth
+                            spacing: 16
+
+                            // Period selector + KPI summary
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Repeater {
+                                    model: [
+                                        { days: 7, label: "7 Days" },
+                                        { days: 30, label: "30 Days" },
+                                        { days: 0, label: "All Time" }
+                                    ]
+                                    delegate: Item {
+                                        readonly property bool active: bridge.statsDays === modelData.days
+                                        width: 76
+                                        height: 28
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 7
+                                            color: active ? root.pal.accentSoft : "#12FFFFFF"
+                                            border.color: active ? root.pal.accentBorder : "#1CFFFFFF"
+                                            border.width: 1
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: modelData.label
+                                                color: active ? root.pal.accent : root.pal.textSecondary
+                                                font.pixelSize: 11
+                                                font.weight: active ? Font.DemiBold : Font.Normal
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: bridge.setStatsDays(modelData.days)
+                                        }
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Label {
+                                    text: (bridge.listeningStats.totalPlays || 0) + " plays  •  "
+                                        + (bridge.listeningStats.uniqueTracks || 0) + " unique tracks"
+                                    color: root.pal.textMuted
+                                    font.pixelSize: 12
+                                }
+                            }
+
+                            Label {
+                                visible: (bridge.listeningStats.totalPlays || 0) === 0
+                                text: "No listening history for this period yet. Play some tracks to see your stats."
+                                color: root.pal.textDim
+                                font.pixelSize: 12
+                                Layout.topMargin: 24
+                                Layout.alignment: Qt.AlignHCenter
+                            }
+
+                            // Two-column Top Artists & Top Albums
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 16
+                                visible: (bridge.listeningStats.totalPlays || 0) > 0
+
+                                // Top Artists
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignTop
+                                    implicitHeight: artistsCol.implicitHeight + 24
+                                    radius: 12
+                                    color: "#14FFFFFF"
+                                    border.color: root.pal.hairline
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: artistsCol
+                                        anchors.fill: parent
+                                        anchors.margins: 12
+                                        spacing: 6
+
+                                        Label {
+                                            text: "Top Artists"
+                                            color: root.pal.textPrimary
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                        }
+
+                                        Repeater {
+                                            model: bridge.listeningStats.topArtists || []
+                                            delegate: Rectangle {
+                                                Layout.fillWidth: true
+                                                height: 30
+                                                radius: 6
+                                                color: stArtMouse.containsMouse ? root.pal.controlHover : "transparent"
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 8
+                                                    anchors.rightMargin: 8
+                                                    Label {
+                                                        text: (index + 1) + "."
+                                                        color: root.pal.textDim
+                                                        font.pixelSize: 11
+                                                        Layout.preferredWidth: 18
+                                                    }
+                                                    Label {
+                                                        text: modelData.artist
+                                                        color: stArtMouse.containsMouse ? root.pal.accent : root.pal.textPrimary
+                                                        font.pixelSize: 12
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Label {
+                                                        text: modelData.plays + "×"
+                                                        color: root.pal.textMuted
+                                                        font.pixelSize: 11
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: stArtMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: bridge.openArtist(modelData.artist)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Top Albums
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignTop
+                                    implicitHeight: albumsCol.implicitHeight + 24
+                                    radius: 12
+                                    color: "#14FFFFFF"
+                                    border.color: root.pal.hairline
+                                    border.width: 1
+
+                                    ColumnLayout {
+                                        id: albumsCol
+                                        anchors.fill: parent
+                                        anchors.margins: 12
+                                        spacing: 6
+
+                                        Label {
+                                            text: "Top Albums"
+                                            color: root.pal.textPrimary
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                        }
+
+                                        Repeater {
+                                            model: bridge.listeningStats.topAlbums || []
+                                            delegate: Rectangle {
+                                                Layout.fillWidth: true
+                                                height: 40
+                                                radius: 6
+                                                color: stAlbMouse.containsMouse ? root.pal.controlHover : "transparent"
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 6
+                                                    anchors.rightMargin: 8
+                                                    spacing: 8
+
+                                                    RoundedCover {
+                                                        Layout.preferredWidth: 28
+                                                        Layout.preferredHeight: 28
+                                                        source: modelData.coverUrl || ""
+                                                        radius: 5
+                                                        iconSize: 12
+                                                    }
+
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 1
+                                                        Label {
+                                                            text: modelData.album
+                                                            color: stAlbMouse.containsMouse ? root.pal.accent : root.pal.textPrimary
+                                                            font.pixelSize: 12
+                                                            elide: Text.ElideRight
+                                                            Layout.fillWidth: true
+                                                        }
+                                                        Label {
+                                                            text: modelData.artist
+                                                            color: root.pal.textMuted
+                                                            font.pixelSize: 10
+                                                            elide: Text.ElideRight
+                                                            Layout.fillWidth: true
+                                                        }
+                                                    }
+
+                                                    Label {
+                                                        text: modelData.plays + "×"
+                                                        color: root.pal.textMuted
+                                                        font.pixelSize: 11
+                                                    }
+                                                }
+
+                                                MouseArea {
+                                                    id: stAlbMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: bridge.openAlbum(modelData.artist, modelData.album)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Top Tracks
+                            Rectangle {
+                                Layout.fillWidth: true
+                                visible: (bridge.listeningStats.topTracks || []).length > 0
+                                implicitHeight: tracksCol.implicitHeight + 24
+                                radius: 12
+                                color: "#14FFFFFF"
+                                border.color: root.pal.hairline
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: tracksCol
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 4
+
+                                    Label {
+                                        text: "Most Played Tracks"
+                                        color: root.pal.textPrimary
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        Layout.bottomMargin: 4
+                                    }
+
+                                    Repeater {
+                                        model: bridge.listeningStats.topTracks || []
+                                        delegate: Rectangle {
+                                            id: stTrRow
+                                            readonly property bool isCurrent: modelData.path === bridge.currentTrackPath
+                                            Layout.fillWidth: true
+                                            height: 44
+                                            radius: 7
+                                            color: isCurrent
+                                                ? root.pal.accentSoft
+                                                : (stTrMouse.containsMouse ? root.pal.controlHover : "transparent")
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 8
+                                                anchors.rightMargin: 10
+                                                spacing: 10
+
+                                                TrackCoverTile {
+                                                    Layout.preferredWidth: 32
+                                                    Layout.preferredHeight: 32
+                                                    source: modelData.coverUrl || ""
+                                                    isCurrent: stTrRow.isCurrent
+                                                    isPlaying: stTrRow.isCurrent && bridge.isPlaying
+                                                    size: 32
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 1
+                                                    Label {
+                                                        text: modelData.title
+                                                        color: stTrRow.isCurrent ? root.pal.accent : root.pal.textPrimary
+                                                        font.pixelSize: 12
+                                                        font.weight: stTrRow.isCurrent ? Font.DemiBold : Font.Normal
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Label {
+                                                        text: modelData.artist + " • " + modelData.album
+                                                        color: root.pal.textMuted
+                                                        font.pixelSize: 10
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+
+                                                Label {
+                                                    text: modelData.plays + " plays"
+                                                    color: root.pal.textMuted
+                                                    font.pixelSize: 11
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: stTrMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: bridge.playTrackByPath(modelData.path)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     ListView {
                         id: queueListView
                         Layout.fillWidth: true

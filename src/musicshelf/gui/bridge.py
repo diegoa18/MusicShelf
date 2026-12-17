@@ -340,6 +340,7 @@ class MusicShelfBridge(QObject):
     eqChanged = Signal()
     favoritesChanged = Signal()
     playlistsChanged = Signal()
+    statsChanged = Signal()
     _connectivityResult = Signal(bool)
 
     def __init__(
@@ -382,6 +383,12 @@ class MusicShelfBridge(QObject):
         self._selected_playlist_id: int = -1
         self._selected_playlist_name: str = ""
         self._collection_tracks: list[dict[str, Any]] = []
+        self._search_results: list[dict[str, Any]] = []
+        self._stats_days: int = 30
+        self._listening_stats: dict[str, Any] = {
+            "totalPlays": 0, "uniqueTracks": 0,
+            "topArtists": [], "topAlbums": [], "topTracks": [],
+        }
 
         self._palette = GlassPalette()
         self._lyric_lines: list[LyricLine] = []
@@ -589,6 +596,14 @@ class MusicShelfBridge(QObject):
             ]
         else:
             self._collection_tracks = []
+
+        if len(self._search_query.strip()) >= 2:
+            matched = self._index.search_tracks(self._search_query, limit=12)
+            self._search_results = [
+                self._serialize_track(t, i) for i, t in enumerate(matched)
+            ]
+        else:
+            self._search_results = []
 
     # --- Theme ---
 
@@ -1363,6 +1378,7 @@ class MusicShelfBridge(QObject):
         self.themeChanged.emit()
         self.queueChanged.emit()
         self.playbackChanged.emit()
+        self._record_track_play(track)
         self._sync_gapless_next()
 
     def _start_track(self, track: LibraryTrack) -> None:
@@ -1379,6 +1395,7 @@ class MusicShelfBridge(QObject):
         self.themeChanged.emit()
 
         self._player.set_source(track.path, autoplay=True)
+        self._record_track_play(track)
         self._sync_gapless_next()
         self.playbackChanged.emit()
 
@@ -1838,3 +1855,88 @@ class MusicShelfBridge(QObject):
         self._download_status = f"Error: {message}"
         self._download_progress = 0.0
         self.downloadStateChanged.emit()
+
+    def _record_track_play(self, track: LibraryTrack) -> None:
+        try:
+            self._index.record_play(track)
+            if self._view_mode == "stats":
+                self._refresh_stats()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _refresh_stats(self) -> None:
+        raw = self._index.get_listening_stats(self._stats_days)
+        by_path = {str(t.path): t for t in self._all_tracks}
+        for alb in raw.get("topAlbums", []):
+            sample = by_path.get(str(alb.get("samplePath", "")))
+            alb["coverUrl"] = self._cover_url_for_track(sample) if sample else ""
+        for tr in raw.get("topTracks", []):
+            found = by_path.get(str(tr.get("path", "")))
+            tr["coverUrl"] = self._cover_url_for_track(found) if found else ""
+        self._listening_stats = raw
+        self.statsChanged.emit()
+
+    @Property(list, notify=tracksChanged)
+    def searchResults(self) -> list[dict[str, Any]]:
+        return self._search_results
+
+    @Property("QVariantMap", notify=statsChanged)
+    def listeningStats(self) -> dict[str, Any]:
+        return self._listening_stats
+
+    @Property(int, notify=statsChanged)
+    def statsDays(self) -> int:
+        return self._stats_days
+
+    @Slot(int)
+    def setStatsDays(self, days: int) -> None:
+        if days not in {7, 30, 0}:
+            return
+        self._stats_days = days
+        self._refresh_stats()
+
+    @Slot()
+    def openStatsView(self) -> None:
+        self._view_mode = "stats"
+        self._selected_artist = ""
+        self._selected_album = ""
+        self._selected_album_artist = ""
+        self._selected_playlist_id = -1
+        self._selected_playlist_name = ""
+        self._refresh_stats()
+        self.viewChanged.emit()
+
+    @Slot(str)
+    def playTrackByPath(self, track_path: str) -> None:
+        target = next((t for t in self._all_tracks if str(t.path) == track_path), None)
+        if target is None:
+            return
+        if self._current_track is not None and self._current_track.path == target.path:
+            self.togglePlayPause()
+            return
+        album_tracks = [
+            t for t in self._all_tracks
+            if t.artist == target.artist and t.album == target.album
+        ]
+        self._queue = album_tracks if album_tracks else [target]
+        try:
+            self._current_queue_index = self._queue.index(target)
+        except ValueError:
+            self._current_queue_index = 0
+        self._queue_context_album = (target.artist, target.album)
+        self._start_track(target)
+        self.queueChanged.emit()
+
+    @Slot(str)
+    def enqueueTrackByPath(self, track_path: str) -> None:
+        target = next((t for t in self._all_tracks if str(t.path) == track_path), None)
+        if target is None:
+            return
+        if not self._queue:
+            self._queue = [target]
+            self._current_queue_index = 0
+            self._start_track(target)
+        else:
+            self._queue.append(target)
+            self._sync_gapless_next()
+        self.queueChanged.emit()
