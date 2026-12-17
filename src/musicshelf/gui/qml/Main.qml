@@ -421,6 +421,7 @@ ApplicationWindow {
                         { key: "general", label: "General" },
                         { key: "audio", label: "Audio" },
                         { key: "scrobbling", label: "Scrobbling" },
+                        { key: "maintenance", label: "Maintenance" },
                         { key: "shortcuts", label: "Shortcuts" }
                     ]
                     delegate: Item {
@@ -829,6 +830,144 @@ ApplicationWindow {
                 }
             }
 
+            // TAB 4: Maintenance (Library Audit + Batch Missing Lyrics)
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                visible: settingsModal.activeTab === "maintenance"
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            text: "Library Audit"
+                            color: root.pal.textPrimary
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            text: bridge.auditSummary.ran
+                                ? bridge.auditSummary.message
+                                : "Scan for corrupted, misplaced files, or missing .lrc"
+                            color: root.pal.textMuted
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Button {
+                        text: "Run audit"
+                        onClicked: bridge.runLibraryAudit()
+                        background: Rectangle {
+                            radius: 7
+                            color: parent.hovered ? root.pal.accent : root.pal.accentSoft
+                            border.color: root.pal.accentBorder
+                            border.width: 1
+                            implicitHeight: 28
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: parent.hovered ? root.pal.accentText : root.pal.textPrimary
+                            font.pixelSize: 11; font.weight: Font.DemiBold
+                            leftPadding: 10; rightPadding: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+
+                // Audit KPI badges
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    visible: Boolean(bridge.auditSummary.ran)
+
+                    Repeater {
+                        model: [
+                            { label: "Corrupted", val: bridge.auditSummary.corrupted || 0 },
+                            { label: "Misplaced", val: bridge.auditSummary.misplaced || 0 },
+                            { label: "Missing LRC", val: bridge.auditSummary.missingLyrics || 0 }
+                        ]
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            height: 44
+                            radius: 8
+                            color: "#14FFFFFF"
+                            border.color: "#1EFFFFFF"
+                            border.width: 1
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                spacing: 1
+                                Label {
+                                    text: String(modelData.val)
+                                    color: modelData.val > 0 ? root.pal.accent : root.pal.textPrimary
+                                    font.pixelSize: 14; font.weight: Font.DemiBold
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                                Label {
+                                    text: modelData.label
+                                    color: root.pal.textMuted
+                                    font.pixelSize: 10
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: "#18FFFFFF" }
+
+                // Batch Missing Lyrics Fetcher
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            text: "Fetch Missing Lyrics (.lrc)"
+                            color: root.pal.textPrimary
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            text: bridge.lyricsBatchStatus.message.length > 0
+                                ? bridge.lyricsBatchStatus.message
+                                : "Download synced lyrics from LRCLIB for tracks without .lrc"
+                            color: bridge.lyricsBatchStatus.running ? root.pal.accent : root.pal.textMuted
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Button {
+                        text: bridge.lyricsBatchStatus.running ? "Working..." : "Fetch all"
+                        enabled: !bridge.lyricsBatchStatus.running && bridge.isOnline
+                        onClicked: bridge.fetchMissingLyricsBatch()
+                        background: Rectangle {
+                            radius: 7
+                            color: parent.hovered ? root.pal.accent : root.pal.accentSoft
+                            border.color: root.pal.accentBorder
+                            border.width: 1
+                            implicitHeight: 28
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: parent.enabled ? (parent.hovered ? root.pal.accentText : root.pal.textPrimary) : root.pal.textDim
+                            font.pixelSize: 11; font.weight: Font.DemiBold
+                            leftPadding: 10; rightPadding: 10
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
             // TAB 4: Shortcuts
             ColumnLayout {
                 Layout.fillWidth: true
@@ -944,6 +1083,199 @@ ApplicationWindow {
 
     // 10-Band Equalizer — Real Frosted Glass Popover + Live Frequency Curve
     // Unified Add-to-Playlist Frosted-Glass Popover (tracks & full albums, always allows creating)
+    // Cover Art File Dialog
+    FileDialog {
+        id: coverFileDialog
+        title: "Select Cover Image"
+        nameFilters: ["Images (*.jpg *.jpeg *.png *.webp)"]
+        onAccepted: {
+            metadataModal.draftCoverUrl = selectedFile.toString()
+        }
+    }
+
+    // Quick Album Metadata & Cover Editor (Frosted Glass)
+    Popup {
+        id: metadataModal
+        anchors.centerIn: Overlay.overlay
+        width: 420
+        modal: true
+        focus: true
+        padding: 20
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        property string origArtist: ""
+        property string origAlbum: ""
+        property string draftCoverUrl: ""
+
+        function openForAlbum(artist, album) {
+            origArtist = artist || ""
+            origAlbum = album || ""
+            metaArtistInput.text = origArtist
+            metaAlbumInput.text = origAlbum
+            metaYearInput.text = ""
+            draftCoverUrl = ""
+            open()
+            metaAlbumInput.forceActiveFocus()
+        }
+
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 150; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: 150; easing.type: Easing.OutCubic }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 110; easing.type: Easing.InCubic }
+                NumberAnimation { property: "scale"; from: 1.0; to: 0.96; duration: 110; easing.type: Easing.InCubic }
+            }
+        }
+
+        background: FrostedGlassBg {
+            radius: 14
+            active: metadataModal.visible
+            tintOpacity: 0.62
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Label {
+                text: "Edit Album Metadata & Cover"
+                color: root.pal.textPrimary
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: "Artist"; color: root.pal.textMuted; font.pixelSize: 11 }
+                TextField {
+                    id: metaArtistInput
+                    Layout.fillWidth: true
+                    color: root.pal.textPrimary
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7; color: "#18FFFFFF"
+                        border.color: metaArtistInput.activeFocus ? root.pal.accentBorder : "#22FFFFFF"
+                        border.width: 1; implicitHeight: 32
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: "Album"; color: root.pal.textMuted; font.pixelSize: 11 }
+                TextField {
+                    id: metaAlbumInput
+                    Layout.fillWidth: true
+                    color: root.pal.textPrimary
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7; color: "#18FFFFFF"
+                        border.color: metaAlbumInput.activeFocus ? root.pal.accentBorder : "#22FFFFFF"
+                        border.width: 1; implicitHeight: 32
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label { text: "Year (optional)"; color: root.pal.textMuted; font.pixelSize: 11 }
+                TextField {
+                    id: metaYearInput
+                    Layout.fillWidth: true
+                    placeholderText: "e.g. 2024 (leave empty to keep current)"
+                    color: root.pal.textPrimary
+                    placeholderTextColor: root.pal.textDim
+                    font.pixelSize: 12
+                    background: Rectangle {
+                        radius: 7; color: "#18FFFFFF"
+                        border.color: metaYearInput.activeFocus ? root.pal.accentBorder : "#22FFFFFF"
+                        border.width: 1; implicitHeight: 32
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    text: metadataModal.draftCoverUrl.length > 0
+                        ? "New cover: " + metadataModal.draftCoverUrl.split("/").pop()
+                        : "Cover art: keep current"
+                    color: metadataModal.draftCoverUrl.length > 0 ? root.pal.accent : root.pal.textMuted
+                    font.pixelSize: 11
+                    elide: Text.ElideMiddle
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: "Choose image"
+                    onClicked: coverFileDialog.open()
+                    background: Rectangle {
+                        radius: 7
+                        color: parent.hovered ? "#22FFFFFF" : "#14FFFFFF"
+                        border.color: "#20FFFFFF"
+                        border.width: 1
+                        implicitHeight: 28
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: root.pal.textPrimary
+                        font.pixelSize: 11
+                        leftPadding: 10; rightPadding: 10
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: "#18FFFFFF" }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Cancel"
+                    onClicked: metadataModal.close()
+                    background: Rectangle { radius: 7; color: parent.hovered ? "#1CFFFFFF" : "transparent"; implicitHeight: 30 }
+                    contentItem: Text { text: parent.text; color: root.pal.textMuted; font.pixelSize: 11; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
+                }
+                Button {
+                    text: "Save changes"
+                    onClicked: {
+                        bridge.updateAlbumMetadata(
+                            metadataModal.origArtist,
+                            metadataModal.origAlbum,
+                            metaArtistInput.text,
+                            metaAlbumInput.text,
+                            metaYearInput.text,
+                            metadataModal.draftCoverUrl
+                        )
+                        metadataModal.close()
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: parent.hovered ? root.pal.accent : root.pal.accentSoft
+                        border.color: root.pal.accentBorder
+                        border.width: 1
+                        implicitHeight: 30
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: parent.hovered ? root.pal.accentText : root.pal.textPrimary
+                        font.pixelSize: 11; font.weight: Font.DemiBold
+                        leftPadding: 14; rightPadding: 14
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+        }
+    }
+
     Popup {
         id: playlistPickerPopup
         width: 272
@@ -3333,6 +3665,23 @@ ApplicationWindow {
                                     }
                                     contentItem: Text {
                                         text: addAlbPlItem.text
+                                        color: parent.highlighted ? root.pal.accent : root.pal.textPrimary
+                                        font.pixelSize: 12
+                                        leftPadding: 10
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+
+                                MenuItem {
+                                    id: editAlbMetaItem
+                                    text: "Edit metadata & cover"
+                                    onTriggered: metadataModal.openForAlbum(modelData.artist, modelData.album)
+                                    background: Rectangle {
+                                        color: parent.highlighted ? root.pal.accentSoft : "transparent"
+                                        radius: 6
+                                    }
+                                    contentItem: Text {
+                                        text: editAlbMetaItem.text
                                         color: parent.highlighted ? root.pal.accent : root.pal.textPrimary
                                         font.pixelSize: 12
                                         leftPadding: 10

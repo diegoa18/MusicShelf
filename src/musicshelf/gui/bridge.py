@@ -341,6 +341,8 @@ class MusicShelfBridge(QObject):
     favoritesChanged = Signal()
     playlistsChanged = Signal()
     statsChanged = Signal()
+    maintenanceChanged = Signal()
+    _batchProgress = Signal(bool, int, int, int, str)
     _connectivityResult = Signal(bool)
 
     def __init__(
@@ -385,6 +387,15 @@ class MusicShelfBridge(QObject):
         self._collection_tracks: list[dict[str, Any]] = []
         self._search_results: list[dict[str, Any]] = []
         self._stats_days: int = 30
+        self._audit_summary: dict[str, Any] = {
+            "ran": False, "corrupted": 0, "misplaced": 0,
+            "missingLyrics": 0, "issues": [], "message": "",
+        }
+        self._lyrics_batch: dict[str, Any] = {
+            "running": False, "current": 0, "total": 0,
+            "found": 0, "message": "",
+        }
+        self._batchProgress.connect(self._on_batch_progress)
         self._listening_stats: dict[str, Any] = {
             "totalPlays": 0, "uniqueTracks": 0,
             "topArtists": [], "topAlbums": [], "topTracks": [],
@@ -1940,3 +1951,159 @@ class MusicShelfBridge(QObject):
             self._queue.append(target)
             self._sync_gapless_next()
         self.queueChanged.emit()
+
+    # --- Metadata & Cover Editor ---
+
+    @Slot(str, str, str, str, str, str)
+    def updateAlbumMetadata(
+        self,
+        old_artist: str,
+        old_album: str,
+        new_artist: str,
+        new_album: str,
+        new_year: str,
+        new_cover_url: str,
+    ) -> None:
+        import shutil
+        from urllib.parse import unquote, urlparse
+
+        import mutagen
+
+        tracks = self._tracks_for_album(old_artist, old_album)
+        if not tracks:
+            return
+
+        cleaned_artist = new_artist.strip() or old_artist
+        cleaned_album = new_album.strip() or old_album
+        cleaned_year = new_year.strip()
+
+        for track in tracks:
+            try:
+                audio = mutagen.File(track.path, easy=True)
+                if audio is None:
+                    continue
+                audio["artist"] = [cleaned_artist]
+                audio["album"] = [cleaned_album]
+                if cleaned_year:
+                    audio["date"] = [cleaned_year]
+                audio.save()
+            except Exception:  # noqa: BLE001
+                continue
+
+        if new_cover_url.strip():
+            raw_url = new_cover_url.strip()
+            if raw_url.startswith("file://"):
+                src_path = Path(unquote(urlparse(raw_url).path))
+            else:
+                src_path = Path(raw_url)
+            if src_path.is_file():
+                album_dir = tracks[0].path.parent
+                dest_cover = album_dir / "cover.jpg"
+                try:
+                    shutil.copyfile(src_path, dest_cover)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        self.refreshLibrary()
+
+    # --- Library Audit & Batch Missing Lyrics ---
+
+    @Property("QVariantMap", notify=maintenanceChanged)
+    def auditSummary(self) -> dict[str, Any]:
+        return self._audit_summary
+
+    @Property("QVariantMap", notify=maintenanceChanged)
+    def lyricsBatchStatus(self) -> dict[str, Any]:
+        return self._lyrics_batch
+
+    @Slot()
+    def runLibraryAudit(self) -> None:
+        from musicshelf.auditor import audit_library
+
+        missing_lyrics = sum(1 for t in self._all_tracks if t.lrc_path is None)
+        issues: list[str] = []
+        corrupted = 0
+        misplaced = 0
+        message = "Library looks healthy."
+
+        try:
+            report = audit_library(self._config.directory)
+            corrupted_items = getattr(report, "corrupted", None) or getattr(report, "corrupted_files", None) or []
+            misplaced_items = getattr(report, "misplaced", None) or getattr(report, "misplaced_files", None) or []
+            corrupted = len(corrupted_items)
+            misplaced = len(misplaced_items)
+            for item in list(corrupted_items)[:12]:
+                issues.append(f"Corrupted: {item}")
+            for item in list(misplaced_items)[:12]:
+                issues.append(f"Misplaced: {item}")
+            if corrupted or misplaced:
+                message = f"Found {corrupted} corrupted and {misplaced} misplaced file(s)."
+            elif missing_lyrics:
+                message = f"No file issues. {missing_lyrics} track(s) missing synced lyrics."
+        except Exception as exc:  # noqa: BLE001
+            message = f"Audit error: {exc}"
+
+        self._audit_summary = {
+            "ran": True,
+            "corrupted": corrupted,
+            "misplaced": misplaced,
+            "missingLyrics": missing_lyrics,
+            "issues": issues,
+            "message": message,
+        }
+        self.maintenanceChanged.emit()
+
+    def _on_batch_progress(
+        self, running: bool, current: int, total: int, found: int, message: str
+    ) -> None:
+        self._lyrics_batch = {
+            "running": running,
+            "current": current,
+            "total": total,
+            "found": found,
+            "message": message,
+        }
+        self.maintenanceChanged.emit()
+        if not running and found > 0:
+            self.refreshLibrary()
+
+    @Slot()
+    def fetchMissingLyricsBatch(self) -> None:
+        import threading
+
+        if self._lyrics_batch.get("running"):
+            return
+
+        missing = [t for t in self._all_tracks if t.lrc_path is None]
+        if not missing:
+            self._batchProgress.emit(False, 0, 0, 0, "All tracks already have lyrics.")
+            return
+
+        total = len(missing)
+        self._batchProgress.emit(True, 0, total, 0, f"Fetching 0 / {total}...")
+
+        def _worker() -> None:
+            from musicshelf.lyrics import fetch_lyrics, write_lrc_file
+
+            found = 0
+            for idx, track in enumerate(missing, 1):
+                try:
+                    res = fetch_lyrics(
+                        artist=track.artist,
+                        title=track.title,
+                        album=track.album,
+                        duration=track.duration or None,
+                    )
+                    if res and getattr(res, "synced", None):
+                        write_lrc_file(track.path, res.synced)
+                        found += 1
+                except Exception:  # noqa: BLE001
+                    pass
+                self._batchProgress.emit(
+                    True, idx, total, found, f"Fetching {idx} / {total} ({found} found)..."
+                )
+            self._batchProgress.emit(
+                False, total, total, found, f"Done: {found} / {total} lyrics downloaded."
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
