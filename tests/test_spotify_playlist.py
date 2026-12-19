@@ -334,9 +334,20 @@ def test_inspect_playlist_rejects_empty_playlist(
 
 
 def test_other_providers_reject_playlists() -> None:
-    with pytest.raises(ValidationError, match="Playlists are not supported"):
-        YouTubeMusicProvider().inspect_playlist(PLAYLIST_URL)
+    from musicshelf.providers.base import MusicProvider
 
+    class _DummyProvider(MusicProvider):
+        name = "Dummy"
+        supported_hosts = {"example.com"}
+
+        def detect_url_type(self, url: str): ...
+        def validate_url(self, url: str): ...
+        def inspect_song(self, url: str): ...
+        def inspect_album(self, url: str): ...
+        def download_track(self, song, temp_dir): ...
+
+    with pytest.raises(ValidationError):
+        _DummyProvider().inspect_playlist("https://example.com/playlist/123")
 
 def test_playlist_dry_run_uses_individual_album_paths(
     monkeypatch: pytest.MonkeyPatch,

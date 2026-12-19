@@ -78,11 +78,6 @@ class YouTubeMusicProvider(MusicProvider):
                 "Channel URLs are not supported. Use a song or album URL instead."
             )
 
-        if url_type == UrlType.PLAYLIST:
-            raise ValidationError(
-                "User playlists are not supported. Use an official album URL instead."
-            )
-
         if url_type == UrlType.UNKNOWN:
             raise ValidationError("Unrecognized YouTube Music URL.")
 
@@ -163,6 +158,47 @@ class YouTubeMusicProvider(MusicProvider):
 
         if not songs:
             raise ValidationError("No formal tracks found in album.")
+
+        return songs
+
+    def _extract_playlist_info(self, url: str) -> dict[str, Any]:
+        options = {**_YTDLP_OPTIONS, "ignoreerrors": True}
+        try:
+            with YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if not isinstance(info, dict):
+                    raise MusicShelfError(
+                        "Failed to extract valid metadata from YouTube Music."
+                    )
+                return info
+        except DownloadError as e:
+            raise MusicShelfError(
+                f"Connection or metadata extraction failure: {e.msg}"
+            ) from None
+
+    def inspect_playlist(self, url: str) -> list[Song]:
+        info = self._extract_playlist_info(url)
+
+        entries = list(info.get("entries") or [])
+        if not entries:
+            raise ValidationError("No tracks found in playlist.")
+
+        songs: list[Song] = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not _has_formal_metadata(entry):
+                continue
+
+            video_id = _sanitize_video_id(entry.get("id"))
+            if not video_id:
+                continue
+
+            watch_url = _WATCH_URL.format(video_id)
+            songs.append(self._build_song(entry, watch_url))
+
+        if not songs:
+            raise ValidationError(
+                "No official tracks with formal metadata found in playlist."
+            )
 
         return songs
 

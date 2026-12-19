@@ -65,10 +65,6 @@ def test_get_provider_rejects_unsupported_domains(unsupported_url: str) -> None:
             "Channel URLs are not supported",
         ),
         (
-            "https://music.youtube.com/playlist?list=PL123456",
-            "User playlists are not supported",
-        ),
-        (
             "https://music.youtube.com/watch",
             "Unrecognized YouTube Music URL",
         ),
@@ -201,3 +197,50 @@ def test_download_tracks_raises_when_none_return_paths(tmp_path: Path) -> None:
 
     assert sorted(completed) == ["First", "Second"]
     assert all(song.download_path is None for song in songs)
+
+
+def test_youtube_validate_url_accepts_playlist() -> None:
+    provider = YouTubeMusicProvider()
+    url = "https://music.youtube.com/playlist?list=PL123456"
+    assert provider.validate_url(url) == UrlType.PLAYLIST
+
+
+def test_youtube_inspect_playlist_keeps_official_tracks_and_skips_reuploads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = YouTubeMusicProvider()
+    fake_info = {
+        "entries": [
+            {
+                "id": "track001",
+                "track": "Like a Raspberry (Home Demo)",
+                "artist": "Uchu Nekoko",
+                "album": "Kimi No Youni Ikiretara Demo Tracks",
+                "release_year": 2019,
+                "duration": 210,
+            },
+            {
+                # Resubida no oficial sin album/release_year -> debe omitirse
+                "id": "reup999",
+                "title": "Random Reupload [Full]",
+                "uploader": "SomeUser",
+            },
+            None,  # Video borrado/privado -> debe omitirse
+            {
+                "id": "track002",
+                "track": "Aoi, Koi, Daidaiiro No Hi",
+                "artist": "MASS OF THE FERMENTING DREGS",
+                "album": "World Is Yours",
+                "release_year": 2009,
+                "duration": 280,
+            },
+        ]
+    }
+    monkeypatch.setattr(provider, "_extract_playlist_info", lambda url: fake_info)
+
+    songs = provider.inspect_playlist("https://music.youtube.com/playlist?list=PLtest")
+    assert len(songs) == 2
+    assert [(s.artist, s.album, s.source_id) for s in songs] == [
+        ("Uchu Nekoko", "Kimi No Youni Ikiretara Demo Tracks", "track001"),
+        ("MASS OF THE FERMENTING DREGS", "World Is Yours", "track002"),
+    ]
